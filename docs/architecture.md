@@ -123,10 +123,14 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
 - **Hot keys are classical.** Agent pocket keys are ordinary keys; the loss is bounded by the pocket, not prevented.
 - **L2 posture.** On an L2 the vault is only as post-quantum as the L2's proof system and admin keys.
 - **Signer ergonomics.** SLH-DSA-SHA2-128s signing takes about a second in JavaScript and signatures are 7.9 KB.
-  The compact set has no JavaScript signer yet (noble supports only w = 16): `tools/slh-dsa` signs in about 0.9 s on
-  a laptop with the key's tree cache. Compiled to WebAssembly it takes 38 s on one thread, since WebAssembly has no
-  SHA instructions; spreading the FORS trees over Web Workers is the next step. Hardware wallets do not sign
-  SLH-DSA Ethereum transactions yet, so the PQ key should live offline and be used rarely.
+  The compact set signs in about 0.9 s natively (`tools/slh-dsa`, with the key's tree cache) and in about 7 s in a
+  browser or in Node through the SDK's WebAssembly signer on 10 workers, since WebAssembly has no SHA
+  instructions; a key takes about 30 s to generate there, once. Hardware wallets do not sign SLH-DSA Ethereum
+  transactions yet, so the PQ key should live offline and be used rarely.
+- **Faults while signing.** Every signature is verified before it is released, but verification cannot see a fault
+  inside a FORS tree, and such a signature leaks one-time key material once the same leaf signs again. Signers on
+  hardware where faults can be induced (or without ECC memory) should build the FORS trees twice: `--redundant`
+  in the Rust signer, `redundant: true` in the SDK, at twice the signing time.
 - **Draft parameters.** SP 800-230 is still an initial public draft (comments closed June 12, 2026; no final
   version as of December 2026). The compact set may change before it is final, and a vault would then move to a new
   PQOwner through the Safe. NIST does not approve these sets for general-purpose use and requires users to make

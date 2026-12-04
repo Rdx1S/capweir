@@ -1,6 +1,6 @@
 [package]
 name = "slh-dsa-tool"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "FIPS 205 SLH-DSA signer for SLH-DSA-SHA2-128s and the NIST SP 800-230 (draft) set SLH-DSA-SHA2-128-24"
 publish = false
@@ -9,10 +9,25 @@ publish = false
 name = "slhdsa"
 path = "src/main.rs"
 
+[features]
+default = ["parallel"]
+# Builds trees on every core. The WebAssembly build turns it off and spreads the work over Web Workers instead.
+parallel = ["dep:rayon"]
+
 [dependencies]
-rayon = "1.10"
+rayon = { version = "1.10", optional = true }
 sha2 = { version = "0.10", features = ["compress", "asm"] }
+
+[workspace]
+members = ["wasm"]
 
 [profile.release]
 codegen-units = 1
 lto = "thin"
+
+# `cargo build -p slh-dsa-wasm --target wasm32-unknown-unknown --profile wasm`, run by `npm run build:wasm` in sdk/.
+[profile.wasm]
+inherits = "release"
+lto = true
+panic = "abort"
+strip = true

@@ -5,15 +5,21 @@
 //! - SLH-DSA-SHA2-128-24 from NIST SP 800-230 (initial public draft, April 2026), which limits a key to 2^24
 //!   signatures in exchange for a 3,856-byte signature and a much cheaper verification.
 //!
-//! Signing builds the Merkle trees it needs in parallel. SLH-DSA-SHA2-128-24 has a single XMSS tree (d = 1) of
-//! 2^22 leaves: building it is about 1.2 billion SHA-256 compressions, paid once by key generation. A signer that
-//! keeps a [`TreeCache`] (16 KiB of public nodes) skips it, which leaves the six 2^24-leaf FORS trees, about
-//! 0.3 billion compressions per signature; without the cache a signature costs about 1.5 billion. Use a release
-//! build. The 128s path is checked byte for byte against noble-post-quantum by
+//! Signing builds the Merkle trees it needs on every core (the default `parallel` feature). SLH-DSA-SHA2-128-24 has
+//! a single XMSS tree (d = 1) of 2^22 leaves: building it is about 1.2 billion SHA-256 compressions, paid once by
+//! key generation. A signer that keeps a [`TreeCache`] (16 KiB of public nodes) skips it, which leaves the six
+//! 2^24-leaf FORS trees, about 0.3 billion compressions per signature; without the cache a signature costs about
+//! 1.5 billion. Use a release build. The 128s path is checked byte for byte against noble-post-quantum by
 //! `sdk/scripts/gen-fixtures-128-24.ts`.
+//!
+//! [`parts`] splits signing and key generation into independent pieces for callers that run them on workers of
+//! their own, such as the SDK's WebAssembly build; [`sign`] runs the same pieces on rayon's threads.
 
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
+
+pub mod parts;
 
 /// Security parameter n in bytes (category 1).
 pub const N: usize = 16;
@@ -378,6 +384,32 @@ fn wots_pk_from_sig(p: &Params, ctx: &Ctx, sig: &[u8], msg: &Node, adrs: &Adrs) 
 /// Height of the subtrees one task builds on its own.
 const TASK_HEIGHT: usize = 12;
 
+/// `f(0), ..., f(n - 1)`, computed on every core with the `parallel` feature.
+fn map_range<T, F>(n: u64, f: F) -> Vec<T>
+where
+    T: Send,
+    F: Fn(u64) -> T + Sync + Send,
+{
+    #[cfg(feature = "parallel")]
+    return (0..n).into_par_iter().map(f).collect();
+    #[cfg(not(feature = "parallel"))]
+    return (0..n).map(f).collect();
+}
+
+/// `(a(), b())`, run side by side with the `parallel` feature.
+fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
+where
+    A: FnOnce() -> RA + Send,
+    B: FnOnce() -> RB + Send,
+    RA: Send,
+    RB: Send,
+{
+    #[cfg(feature = "parallel")]
+    return rayon::join(a, b);
+    #[cfg(not(feature = "parallel"))]
+    return (a(), b());
+}
+
 /// Root of the tree over leaves `leaf(offset + i)`, i < 2^height, and the authentication path of leaf
 /// `offset + target` when a target is given. `node(z, i, left, right)` makes the node at height z whose global
 /// index is i, so a FORS tree starting at leaf i * 2^a gets the indices FIPS 205 Algorithm 15 uses.
@@ -397,21 +429,18 @@ where
         return reduce(level, 0, height, offset, target, node, false);
     }
     let top = height - TASK_HEIGHT;
-    let subtrees: Vec<(Node, Vec<Node>)> = (0..1u64 << top)
-        .into_par_iter()
-        .map(|s| {
-            let sub_target = target
-                .filter(|t| t >> TASK_HEIGHT == s)
-                .map(|t| t & ((1 << TASK_HEIGHT) - 1));
-            merkle(
-                TASK_HEIGHT,
-                offset + (s << TASK_HEIGHT),
-                sub_target,
-                leaf,
-                node,
-            )
-        })
-        .collect();
+    let subtrees: Vec<(Node, Vec<Node>)> = map_range(1u64 << top, |s| {
+        let sub_target = target
+            .filter(|t| t >> TASK_HEIGHT == s)
+            .map(|t| t & ((1 << TASK_HEIGHT) - 1));
+        merkle(
+            TASK_HEIGHT,
+            offset + (s << TASK_HEIGHT),
+            sub_target,
+            leaf,
+            node,
+        )
+    });
     let mut auth = target
         .map(|t| subtrees[(t >> TASK_HEIGHT) as usize].1.clone())
         .unwrap_or_default();
@@ -449,12 +478,15 @@ where
             target = Some(t >> 1);
         }
         let base = offset >> (z + 1);
-        let pair =
-            |(j, pair): (usize, &[Node])| node(z as u32 + 1, base + j as u64, &pair[0], &pair[1]);
+        let pair = |j: u64| {
+            let left = 2 * j as usize;
+            node(z as u32 + 1, base + j, &level[left], &level[left + 1])
+        };
+        let half = level.len() as u64 / 2;
         level = if parallel {
-            level.par_chunks(2).enumerate().map(pair).collect()
+            map_range(half, pair)
         } else {
-            level.chunks(2).enumerate().map(pair).collect()
+            (0..half).map(pair).collect()
         };
     }
     (level[0], auth)
@@ -538,7 +570,7 @@ impl TreeCache {
         check_single_tree(p)?;
         let ctx = Ctx::new(&keys.pk_seed);
         let adrs = Adrs::default();
-        let nodes = xmss_level(p, &ctx, &keys.sk_seed, &adrs);
+        let nodes = xmss_level(p, &ctx, &keys.sk_seed, &adrs, 0, cached_count(p) as u64);
         if level_path(p, &ctx, &adrs, &nodes, None).0 != keys.pk_root {
             return Err("the secret key does not match its own public key".into());
         }
@@ -554,7 +586,7 @@ impl TreeCache {
         let public_key: [u8; 2 * N] = public_key
             .try_into()
             .map_err(|_| format!("public key must be {} bytes", 2 * N))?;
-        let count = 1usize << (p.hp - CACHE_HEIGHT);
+        let count = cached_count(p);
         if bytes.len() != count * N {
             return Err(format!(
                 "a {} tree cache is {} bytes, got {}",
@@ -590,14 +622,18 @@ fn check_single_tree(p: &Params) -> Result<(), String> {
     }
 }
 
-/// The nodes at height CACHE_HEIGHT of the XMSS tree at `adrs`, one parallel task per subtree.
-fn xmss_level(p: &Params, ctx: &Ctx, sk_seed: &Node, adrs: &Adrs) -> Vec<Node> {
+/// Number of nodes in the cached level of a single-tree set.
+fn cached_count(p: &Params) -> usize {
+    1 << (p.hp - CACHE_HEIGHT)
+}
+
+/// Nodes `from..to` at height CACHE_HEIGHT of the XMSS tree at `adrs`, one parallel task per subtree.
+fn xmss_level(p: &Params, ctx: &Ctx, sk_seed: &Node, adrs: &Adrs, from: u64, to: u64) -> Vec<Node> {
     let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
     let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
-    (0..1u64 << (p.hp - CACHE_HEIGHT))
-        .into_par_iter()
-        .map(|s| merkle(CACHE_HEIGHT, s << CACHE_HEIGHT, None, &leaf, &node).0)
-        .collect()
+    map_range(to - from, |j| {
+        merkle(CACHE_HEIGHT, (from + j) << CACHE_HEIGHT, None, &leaf, &node).0
+    })
 }
 
 /// The root above the cached level and, for subtree `target`, the authentication path from there up.
@@ -612,7 +648,30 @@ fn level_path(
     reduce(nodes.to_vec(), CACHE_HEIGHT, p.hp, 0, target, &node, false)
 }
 
+/// The root of the CACHE_HEIGHT subtree that holds leaf `idx`, and the leaf's authentication path inside it.
+fn subtree_auth_path(
+    p: &Params,
+    ctx: &Ctx,
+    sk_seed: &Node,
+    adrs: &Adrs,
+    idx: u32,
+) -> (Node, Vec<Node>) {
+    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
+    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
+    let subtree = idx as u64 >> CACHE_HEIGHT;
+    let in_subtree = idx as u64 & ((1 << CACHE_HEIGHT) - 1);
+    merkle(
+        CACHE_HEIGHT,
+        subtree << CACHE_HEIGHT,
+        Some(in_subtree),
+        &leaf,
+        &node,
+    )
+}
+
 /// Authentication path of leaf `idx`: its own subtree supplies the lower CACHE_HEIGHT siblings, the cache the rest.
+/// `lower` is that subtree's root and path when they were computed elsewhere. Either way the subtree's root must
+/// be the cached node, so a subtree built wrong is refused before anything is signed.
 fn cached_auth_path(
     p: &Params,
     ctx: &Ctx,
@@ -620,23 +679,21 @@ fn cached_auth_path(
     adrs: &Adrs,
     idx: u32,
     cache: &TreeCache,
-) -> Vec<Node> {
-    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
-    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
+    lower: Option<(Node, Vec<Node>)>,
+) -> Result<Vec<Node>, String> {
     let subtree = idx as u64 >> CACHE_HEIGHT;
-    let in_subtree = idx as u64 & ((1 << CACHE_HEIGHT) - 1);
-    let (_, mut auth) = merkle(
-        CACHE_HEIGHT,
-        subtree << CACHE_HEIGHT,
-        Some(in_subtree),
-        &leaf,
-        &node,
-    );
+    let (root, mut auth) = lower.unwrap_or_else(|| subtree_auth_path(p, ctx, sk_seed, adrs, idx));
+    if root != cache.nodes[subtree as usize] {
+        return Err(
+            "the subtree under the signing leaf does not match the tree cache (a fault or another key)".into(),
+        );
+    }
     auth.extend(level_path(p, ctx, adrs, &cache.nodes, Some(subtree)).1);
-    auth
+    Ok(auth)
 }
 
-/// xmss_sign (Algorithm 10): the WOTS+ signature, then the authentication path.
+/// xmss_sign (Algorithm 10): the WOTS+ signature, then the authentication path, built from the whole tree unless
+/// it is given.
 fn xmss_sign(
     p: &Params,
     ctx: &Ctx,
@@ -644,12 +701,9 @@ fn xmss_sign(
     sk_seed: &Node,
     idx: u32,
     adrs: &Adrs,
-    cache: Option<&TreeCache>,
+    auth: Option<Vec<Node>>,
 ) -> Vec<u8> {
-    let auth = match cache {
-        Some(cache) => cached_auth_path(p, ctx, sk_seed, adrs, idx, cache),
-        None => xmss_tree(p, ctx, sk_seed, adrs, Some(idx as u64)).1,
-    };
+    let auth = auth.unwrap_or_else(|| xmss_tree(p, ctx, sk_seed, adrs, Some(idx as u64)).1);
     let mut a = *adrs;
     a.set_type_and_clear(WOTS_HASH);
     a.keypair = idx;
@@ -672,7 +726,8 @@ fn xmss_pk_from_sig(p: &Params, ctx: &Ctx, idx: u32, sig: &[u8], msg: &Node, adr
     climb(ctx, &mut a, node0, idx, &sig[wots_bytes..], p.hp)
 }
 
-/// ht_sign (Algorithm 12). `cache` covers layer 0, which is the whole hypertree when d = 1.
+/// ht_sign (Algorithm 12). `auth0` is the layer-0 authentication path when it is already known (from a tree
+/// cache, which covers the whole hypertree when d = 1); otherwise each layer's tree is built.
 fn ht_sign(
     p: &Params,
     ctx: &Ctx,
@@ -680,13 +735,13 @@ fn ht_sign(
     sk_seed: &Node,
     mut idx_tree: u64,
     mut idx_leaf: u32,
-    cache: Option<&TreeCache>,
+    auth0: Option<Vec<Node>>,
 ) -> Vec<u8> {
     let mut adrs = Adrs {
         tree: idx_tree,
         ..Adrs::default()
     };
-    let mut sig = xmss_sign(p, ctx, msg, sk_seed, idx_leaf, &adrs, cache);
+    let mut sig = xmss_sign(p, ctx, msg, sk_seed, idx_leaf, &adrs, auth0);
     let mut root = xmss_pk_from_sig(p, ctx, idx_leaf, &sig, msg, &adrs);
     for j in 1..p.d {
         idx_leaf = (idx_tree & ((1 << p.hp) - 1)) as u32;
@@ -744,38 +799,39 @@ fn fors_sk(ctx: &Ctx, sk_seed: &Node, adrs: &Adrs, idx: u64) -> Node {
     ctx.thash(&sk_adrs, &[sk_seed])
 }
 
-/// fors_sign (Algorithm 16). `adrs` has type FORS_TREE and its key pair set.
-fn fors_sign(p: &Params, ctx: &Ctx, md: &[u8], sk_seed: &Node, adrs: &Adrs) -> Vec<u8> {
-    let leaf = |i: u64| {
-        let sk = fors_sk(ctx, sk_seed, adrs, i);
-        let mut a = *adrs;
-        a.height = 0;
-        a.index = i as u32;
-        ctx.thash(&a, &[&sk])
+/// ADRS of FORS key pair `idx_leaf` under hypertree tree `idx_tree`, of type FORS_TREE.
+fn fors_adrs(idx_tree: u64, idx_leaf: u32) -> Adrs {
+    let mut adrs = Adrs {
+        tree: idx_tree,
+        ..Adrs::default()
     };
-    let node = |z: u32, i: u64, l: &Node, r: &Node| {
-        let mut a = *adrs;
-        a.height = z;
-        a.index = i as u32;
-        ctx.thash(&a, &[l, r])
-    };
-    let mut sig = Vec::with_capacity(p.fors_sig_bytes());
-    for (i, &idx) in base_2b(md, p.a, p.k).iter().enumerate() {
-        let offset = (i as u64) << p.a;
-        sig.extend_from_slice(&fors_sk(ctx, sk_seed, adrs, offset + idx as u64));
-        let (_, auth) = merkle(p.a, offset, Some(idx as u64), &leaf, &node);
-        for n in auth {
-            sig.extend_from_slice(&n);
-        }
-    }
-    sig
+    adrs.set_type_and_clear(FORS_TREE);
+    adrs.keypair = idx_leaf;
+    adrs
 }
 
-/// fors_pkFromSig (Algorithm 17).
-fn fors_pk_from_sig(p: &Params, ctx: &Ctx, sig: &[u8], md: &[u8], adrs: &Adrs) -> Node {
+/// FORS leaf `i`, counted across all k trees: F of its secret value (Algorithm 15 at height 0).
+fn fors_leaf(ctx: &Ctx, sk_seed: &Node, adrs: &Adrs, i: u64) -> Node {
+    let sk = fors_sk(ctx, sk_seed, adrs, i);
+    let mut a = *adrs;
+    a.height = 0;
+    a.index = i as u32;
+    ctx.thash(&a, &[&sk])
+}
+
+/// The FORS node at height `z` and global index `i`, from its children.
+fn fors_node(ctx: &Ctx, adrs: &Adrs, z: u32, i: u64, l: &Node, r: &Node) -> Node {
+    let mut a = *adrs;
+    a.height = z;
+    a.index = i as u32;
+    ctx.thash(&a, &[l, r])
+}
+
+/// fors_pkFromSig (Algorithm 17); `leaves` holds the index of the revealed leaf in each tree.
+fn fors_pk_from_sig(p: &Params, ctx: &Ctx, sig: &[u8], leaves: &[u32], adrs: &Adrs) -> Node {
     let tree_bytes = (1 + p.a) * N;
     let mut roots = Vec::with_capacity(p.k * N);
-    for (i, &idx) in base_2b(md, p.a, p.k).iter().enumerate() {
+    for (i, &idx) in leaves.iter().enumerate() {
         let tree = &sig[i * tree_bytes..(i + 1) * tree_bytes];
         let mut a = *adrs;
         a.height = 0;
@@ -840,7 +896,7 @@ pub fn keygen_with_cache(p: &Params, seed: &[u8; 3 * N]) -> (Keys, Option<TreeCa
         ..Adrs::default()
     };
     let (pk_root, nodes) = if check_single_tree(p).is_ok() {
-        let nodes = xmss_level(p, &ctx, &sk_seed, &adrs);
+        let nodes = xmss_level(p, &ctx, &sk_seed, &adrs, 0, cached_count(p) as u64);
         (level_path(p, &ctx, &adrs, &nodes, None).0, Some(nodes))
     } else {
         (xmss_tree(p, &ctx, &sk_seed, &adrs, None).0, None)
@@ -879,12 +935,16 @@ fn split_digest<'a>(p: &Params, digest: &'a [u8]) -> (&'a [u8], u64, u32) {
     (md, idx_tree, idx_leaf)
 }
 
+/// Each FORS tree is built as 2^NATIVE_SPLIT subtrees, the parallel tasks of [`sign`]. Any split gives the same
+/// signature.
+const NATIVE_SPLIT: u32 = 4;
+
 /// slh_sign in pure mode with an empty context. `opt_rand = None` signs deterministically (opt_rand = PK.seed).
 /// `cache`, for d = 1 sets only, spares rebuilding the XMSS tree and gives byte-identical signatures.
 ///
-/// Every signature is verified before it is returned. A fault or corrupted key material then produces an error
-/// instead of a bad signature: a WOTS+ key that signs a wrong FORS root has signed two different messages, which
-/// exposes one-time key material.
+/// Every signature is verified before it is returned, so a fault in the hypertree, the message digest or the key
+/// material produces an error instead of a bad signature. A fault inside a FORS tree is different: see
+/// [`sign_with`].
 pub fn sign(
     p: &Params,
     keys: &Keys,
@@ -892,41 +952,53 @@ pub fn sign(
     opt_rand: Option<&Node>,
     cache: Option<&TreeCache>,
 ) -> Result<Vec<u8>, String> {
-    if let Some(cache) = cache {
-        check_single_tree(p)?;
-        if cache.public_key != keys.public_key() {
-            return Err("the tree cache belongs to another key".into());
-        }
-    }
-    let m = pure_message(msg);
-    let ctx = Ctx::new(&keys.pk_seed);
-    let r = trunc(&hmac_sha256(
-        &keys.sk_prf,
-        &[opt_rand.unwrap_or(&keys.pk_seed), &m],
-    ));
-    let digest = h_msg(p, &r, &keys.pk_seed, &keys.pk_root, &m);
-    let (md, idx_tree, idx_leaf) = split_digest(p, &digest);
+    sign_with(p, keys, msg, opt_rand, cache, false)
+}
 
-    let mut adrs = Adrs {
-        tree: idx_tree,
-        ..Adrs::default()
+/// [`sign`], building every FORS tree twice when `redundant` and refusing to sign unless both agree.
+///
+/// Verification cannot catch a fault inside a FORS tree. A wrong node changes the FORS public key that the
+/// signature itself yields, the WOTS+ key signs that wrong value, and the signature verifies. The damage shows up
+/// later: when the same leaf signs again, with the correct FORS key, its one-time WOTS+ key has signed two
+/// different values, which leaks key material that can be used to forge. Redundancy costs a second set of FORS
+/// trees, about twice the signing time with a tree cache.
+pub fn sign_with(
+    p: &Params,
+    keys: &Keys,
+    msg: &[u8],
+    opt_rand: Option<&Node>,
+    cache: Option<&TreeCache>,
+    redundant: bool,
+) -> Result<Vec<u8>, String> {
+    let request = parts::SignRequest {
+        keys,
+        msg,
+        opt_rand,
+        cache,
     };
-    adrs.set_type_and_clear(FORS_TREE);
-    adrs.keypair = idx_leaf;
-    let sig_fors = fors_sign(p, &ctx, md, &keys.sk_seed, &adrs);
-    let pk_fors = fors_pk_from_sig(p, &ctx, &sig_fors, md, &adrs);
-    let sig_ht = ht_sign(p, &ctx, &pk_fors, &keys.sk_seed, idx_tree, idx_leaf, cache);
-
-    let mut sig = Vec::with_capacity(p.sig_bytes());
-    sig.extend_from_slice(&r);
-    sig.extend(sig_fors);
-    sig.extend(sig_ht);
-    if !verify(p, &keys.public_key(), msg, &sig) {
-        return Err(
-            "the signature failed verification and was withheld (corrupted key material or a fault)".into(),
-        );
+    let plan = parts::SignPlan::new(p, &request, NATIVE_SPLIT.min(p.a as u32))?;
+    let fors = || -> Result<Vec<parts::ForsPart>, String> {
+        map_range(u64::from(plan.fors_tasks(p)), |task| {
+            parts::fors_part(p, &plan, task as u32)
+        })
+        .into_iter()
+        .collect()
+    };
+    let (first, xmss) = join(fors, || {
+        cache.map(|_| parts::xmss_part(p, &plan)).transpose()
+    });
+    let mut fors_parts = first?;
+    if redundant {
+        fors_parts.extend(fors()?);
     }
-    Ok(sig)
+    parts::finish(
+        p,
+        &request,
+        plan.split,
+        &fors_parts,
+        xmss?.as_ref(),
+        redundant,
+    )
 }
 
 /// slh_verify in pure mode with an empty context.
@@ -941,14 +1013,10 @@ pub fn verify(p: &Params, pk: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     let digest = h_msg(p, &r, &pk_seed, &pk_root, &m);
     let (md, idx_tree, idx_leaf) = split_digest(p, &digest);
 
-    let mut adrs = Adrs {
-        tree: idx_tree,
-        ..Adrs::default()
-    };
-    adrs.set_type_and_clear(FORS_TREE);
-    adrs.keypair = idx_leaf;
+    let adrs = fors_adrs(idx_tree, idx_leaf);
     let fors_end = N + p.fors_sig_bytes();
-    let pk_fors = fors_pk_from_sig(p, &ctx, &sig[N..fors_end], md, &adrs);
+    let leaves = base_2b(md, p.a, p.k);
+    let pk_fors = fors_pk_from_sig(p, &ctx, &sig[N..fors_end], &leaves, &adrs);
     ht_verify(
         p,
         &ctx,
@@ -1066,6 +1134,52 @@ mod tests {
         let (keys_128s, none) = keygen_with_cache(&SHA2_128S, &[7u8; 48]);
         assert!(none.is_none());
         assert!(TreeCache::build(&SHA2_128S, &keys_128s).is_err());
+    }
+
+    #[test]
+    fn signatures_match_the_single_pass_signer() {
+        // SHA-256 of keys and signatures from version 0.2.0, which built each FORS tree in one pass instead of
+        // through `parts`. The 128-24 vectors in contracts/test/fixtures pin the real parameter set the same way.
+        let hash = |bytes: &[u8]| -> String {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let (keys, cache) = keygen_with_cache(&TOY_D1, &[9u8; 48]);
+        let cache = cache.unwrap();
+        let toy = [
+            (
+                keys.public_key().to_vec(),
+                "ae64d9e5da2943d3f4fd75eb9a0088474dc7035a32acd860caec4d287b9221ab",
+            ),
+            (
+                cache.to_bytes(),
+                "474c614e6146a99177871f888fd5109e3d5e3fb7e3c88022f9bf5aae00cb06fa",
+            ),
+            (
+                sign(&TOY_D1, &keys, b"capweir", None, Some(&cache)).unwrap(),
+                "4983c40aa102b8354bd3579512995fd776a2f7fda5b82f8bd669fae657db17fe",
+            ),
+            (
+                sign(&TOY_D1, &keys, b"capweir", Some(&[1; N]), None).unwrap(),
+                "0f6ce0aa68355a6f363a8929c4af864e8cc0838e480d646d9294207f4b5804da",
+            ),
+        ];
+        let keys = keygen(&SHA2_128S, &[7u8; 48]);
+        let standard = [
+            (
+                sign(&SHA2_128S, &keys, b"capweir", None, None).unwrap(),
+                "7ed439d1eadb0be5556a0e064cae0edaa2d1a10a0e93d7d403d4756728a92cff",
+            ),
+            (
+                sign(&SHA2_128S, &keys, b"capweir", Some(&[3; N]), None).unwrap(),
+                "d20d827a83c158024ece29fa8081c04302bba48c0fb7343529cbebff06b37d7a",
+            ),
+        ];
+        for (bytes, expected) in toy.iter().chain(&standard) {
+            assert_eq!(&hash(bytes), expected);
+        }
     }
 
     #[test]

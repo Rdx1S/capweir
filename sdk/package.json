@@ -2,7 +2,7 @@
   "name": "pq-vault-sdk",
   "version": "0.1.0",
   "private": true,
-  "description": "SDK: post-quantum root keys, Safe signature packing and agent pocket helpers",
+  "description": "SDK: post-quantum root keys (SLH-DSA, with a WebAssembly signer for the compact set), Safe signature packing and agent pocket helpers",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -14,7 +14,8 @@
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "fixtures": "node scripts/gen-fixtures.ts",
-    "fixtures:128-24": "node scripts/gen-fixtures-128-24.ts"
+    "fixtures:128-24": "node scripts/gen-fixtures-128-24.ts",
+    "build:wasm": "node scripts/build-wasm.ts"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",

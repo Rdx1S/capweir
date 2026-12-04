@@ -1,22 +1,31 @@
 //! Command-line signer. Prints results on stdout and timings on stderr.
 
-use slh_dsa_tool::{keygen, keygen_with_cache, sign, verify, Keys, Params, TreeCache, N};
+use slh_dsa_tool::{keygen, keygen_with_cache, sign_with, verify, Keys, Params, TreeCache, N};
 use std::io::Read;
 use std::time::Instant;
 
 const USAGE: &str = "usage:
   slhdsa keygen <set> <seed> [json | abi] [--cache <file>]   seed: 48 bytes (SK.seed || SK.prf || PK.seed)
   slhdsa cache  <set> <secret key | seed> <file>
-  slhdsa sign   <set> <secret key | seed> <message> [det | <opt_rand>] [--cache <file>]
+  slhdsa sign   <set> <secret key | seed> <message> [det | <opt_rand>] [--cache <file>] [--redundant]
   slhdsa verify <set> <public key> <message> <signature>
 sets: sha2-128s, sha2-128-24. Values are hex, 0x optional. The secret key is the 64-byte
 SK.seed || SK.prf || PK.seed || PK.root that keygen prints; a seed makes sign run keygen first.
 Signing is hedged with 16 random bytes unless `det` (opt_rand = PK.seed) or an explicit opt_rand is given.
 --cache (sha2-128-24): the key's 16 KiB of public XMSS nodes. keygen and cache write the file, sign reads it
-and then rebuilds only the FORS trees, about five times faster. The file is checked against the key.";
+and then rebuilds only the FORS trees, about five times faster. The file is checked against the key.
+--redundant: builds every FORS tree twice and signs only if both agree, at twice the FORS cost. The check
+before release cannot see a fault inside a FORS tree; this can.";
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let redundant = match args.iter().position(|a| a == "--redundant") {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    };
     let cache = match args.iter().position(|a| a == "--cache") {
         Some(i) if i + 1 < args.len() => {
             let path = args.remove(i + 1);
@@ -26,7 +35,7 @@ fn main() {
         Some(_) => fail("--cache needs a file"),
         None => None,
     };
-    if let Err(err) = run(&args, cache.as_deref()) {
+    if let Err(err) = run(&args, cache.as_deref(), redundant) {
         fail(&err);
     }
 }
@@ -36,7 +45,7 @@ fn fail(err: &str) -> ! {
     std::process::exit(2);
 }
 
-fn run(args: &[String], cache: Option<&str>) -> Result<(), String> {
+fn run(args: &[String], cache: Option<&str>, redundant: bool) -> Result<(), String> {
     let command = args.first().ok_or("missing command")?;
     let set = args.get(1).ok_or("missing parameter set")?;
     let p = Params::by_name(set).ok_or_else(|| format!("unknown parameter set `{set}`"))?;
@@ -92,7 +101,14 @@ fn run(args: &[String], cache: Option<&str>) -> Result<(), String> {
                 Some(value) => Some(node(&hex(Some(&value.to_string()), "opt_rand")?)?),
                 None => Some(random_node()?),
             };
-            let sig = sign(&p, &keys, &message, opt_rand.as_ref(), tree.as_ref())?;
+            let sig = sign_with(
+                &p,
+                &keys,
+                &message,
+                opt_rand.as_ref(),
+                tree.as_ref(),
+                redundant,
+            )?;
             println!("0x{}", to_hex(&sig));
         }
         "verify" => {

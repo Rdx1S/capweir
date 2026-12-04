@@ -12,8 +12,9 @@ same for every signature, and each signature also needs six FORS trees of 2^24 l
 about 1.2 billion SHA-256 compressions and the FORS trees about 0.3 billion, so the trees are built in parallel
 and SHA-256 runs on the CPU's SHA instructions (the `sha2` crate's `asm` backend).
 
-The SDK signs `sha2-128s` with noble-post-quantum, which does not support the w = 4 of `sha2-128-24`. This tool
-fills that gap and produces the known-answer vectors of `SlhDsaSha2_128_24Verifier`. On `sha2-128s` it matches noble
+The SDK signs `sha2-128s` with noble-post-quantum, which does not support the w = 4 of `sha2-128-24`. This crate
+fills that gap: natively, and compiled to WebAssembly for the SDK (see [WebAssembly](#webassembly)). It also
+produces the known-answer vectors of `SlhDsaSha2_128_24Verifier`. On `sha2-128s` it matches noble
 byte for byte, checked by `sdk/scripts/gen-fixtures-128-24.ts`.
 
 ## Use
@@ -23,6 +24,7 @@ cargo build --release
 B=target/release/slhdsa
 $B keygen sha2-128-24 <48-byte seed hex> --cache key.cache   # {"publicKey": PK.seed || PK.root, "secretKey": ...}
 $B sign   sha2-128-24 <secret key hex> <message hex> --cache key.cache   # hedged; add `det` for deterministic
+$B sign   sha2-128-24 <secret key hex> <message hex> --cache key.cache --redundant   # FORS trees built twice
 $B verify sha2-128-24 <public key hex> <message hex> <signature hex>
 $B cache  sha2-128-24 <secret key hex> key.cache            # rebuilds the cache of an existing key
 ```
@@ -43,27 +45,51 @@ the public key whenever it is loaded: a corrupted file or another key's cache is
 
 ## Safety checks
 
-- Every signature is verified before it is printed. A fault or corrupted key material produces an error instead
-  of a bad signature: a WOTS+ key that signed a wrong FORS root has signed two different messages, which exposes
-  one-time key material.
+- Every signature is verified before it is printed. A fault in the hypertree, in the message digest or between
+  computing the FORS public key and signing it, and key material that does not match its public key, produce an
+  error instead of a signature.
+- Verification cannot catch a fault inside a FORS tree. A wrong node changes the FORS public key that the
+  signature itself yields; the WOTS+ key signs that value, and the signature verifies. The harm comes later, when
+  the same leaf signs again with the correct FORS key: its one-time WOTS+ key has then signed two different
+  values, which leaks key material that helps forge (the "grafting trees" fault attacks on SPHINCS+). `--redundant`
+  builds every FORS tree twice and signs only if both agree, at twice the signing time (1.8 s instead of 0.9 s).
+  Use it wherever faults can be induced or memory is not ECC; the SDK's WebAssembly signer offers the same
+  (`redundant: true`), and there the two computations run on different workers.
 - Nothing counts signatures. NIST does not approve the SP 800-230 sets for general-purpose use and leaves it to
   users to make sure a key never exceeds 2^24 signatures. A vault root that signs a few times a day stays far
   below that; keys that sign per payment must use `sha2-128s`.
 - This is a research tool: secrets pass on the command line. Keep keys that guard funds on an offline machine.
 
+## Signing in parts
+
+`parts` splits a signature into independent pieces. A plan fixes what the signature reveals (R, the XMSS leaf and
+one leaf per FORS tree); each FORS tree is then built as 2^split subtrees, each returning its root and, for the
+subtree that holds the revealed leaf, the path inside it; one more part is the path under the XMSS leaf.
+`parts::finish` recomputes the plan from the secret key, refuses parts built for another signature, subtree or split,
+compares the two copies of each part when redundant, assembles the signature and verifies it. Key generation splits
+the same way, into ranges of the tree cache's level. `sign` runs these pieces on rayon's threads; any split gives the
+same bytes, and the Rust tests check that against signatures of the single-pass signer this crate had before.
+
+Plans and parts serialize to bytes, so they can cross a message channel unread. A plan carries SK.seed and is as
+secret as the key.
+
 ## WebAssembly
 
-The library compiles to `wasm32-unknown-unknown` unchanged; rayon then runs on the calling thread. In Node on the
-same laptop, without SHA instructions:
+`wasm/` is the crate the SDK runs in Web Workers: `parts` behind a C interface with no imports (no wasm-bindgen,
+no WASI), 91 KB. The `parallel` feature, which pulls in rayon, is off there. Build it with `npm run build:wasm` in
+`sdk/`, which writes `sdk/wasm/slh-dsa-sha2-128-24.wasm` (needs `rustup target add wasm32-unknown-unknown`).
 
-| | Native (10 cores, SHA instructions) | WebAssembly (one thread) |
-|---|---|---|
-| SHA-256 compressions per second | ~300 M (all cores) | 8.1 M |
-| Signature with the tree cache | 0.9 s | 38 s, byte-identical to native |
-| Signature without the cache | 4.9 s | about 3.5 min (not run; same 5.4x ratio) |
+The SDK's compact signer (`createCompactPQSigner` in `sdk/src/compact`) splits each FORS tree into 16 subtrees of
+2^20 leaves, so a signature is 96 tasks of about 0.4 s plus the XMSS part, spread over one worker per core with
+plain messages: no SharedArrayBuffer, so the page needs no cross-origin isolation. Measured on a 10-core laptop (4
+performance and 6 efficiency cores):
 
-The six FORS trees are independent, and so are their subtrees; a whole tree yields only 400 bytes (a secret leaf
-and its authentication path). A browser build can therefore spread them over Web Workers with plain message
-passing: no SharedArrayBuffer, so the host page needs no cross-origin isolation. With six workers that is ideally
-6 to 7 s on this laptop, more on efficiency cores and phones (an estimate, not a measurement). Key generation
-stays a one-time step, done natively or offline, with the 16 KiB cache shipped next to the public key.
+| | Native (SHA instructions) | WebAssembly, one thread | Node, 10 worker threads | Chrome 158, 10 Web Workers |
+|---|---|---|---|---|
+| Signature with the tree cache | 0.9 s | 38 s | 6.7 s | 7.0 s |
+| Signature, redundant FORS trees | 1.8 s | | 13.5 s | |
+| Key generation (and its cache) | 4.0 s | about 150 s (estimated) | 27 s | 28 s (tree cache) |
+
+Signatures, keys and tree caches are byte-identical to the native signer's. WebAssembly has no SHA instructions,
+and LLVM does not vectorize SHA-256 on its own (`+simd128` changes nothing); a four-lane SHA-256 over independent
+leaves is the next speed-up.

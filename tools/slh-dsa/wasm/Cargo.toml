@@ -1,0 +1,12 @@
+[package]
+name = "slh-dsa-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly interface to the SLH-DSA-SHA2-128-24 signer, for the SDK's Web Workers"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+slh-dsa-tool = { path = "..", default-features = false }

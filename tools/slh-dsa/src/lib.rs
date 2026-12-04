@@ -19,6 +19,8 @@
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+mod lanes;
 pub mod parts;
 
 /// Security parameter n in bytes (category 1).
@@ -410,36 +412,48 @@ where
     return (a(), b());
 }
 
-/// Root of the tree over leaves `leaf(offset + i)`, i < 2^height, and the authentication path of leaf
-/// `offset + target` when a target is given. `node(z, i, left, right)` makes the node at height z whose global
-/// index is i, so a FORS tree starting at leaf i * 2^a gets the indices FIPS 205 Algorithm 15 uses.
-fn merkle<L, H>(
+/// The leaves and inner nodes of a Merkle tree. [`merkle`] and [`reduce`] ask for a whole level at a time, so that an
+/// implementation can hash several entries at once; the WebAssembly build hashes four (see `lanes`).
+trait TreeHash: Sync {
+    fn leaf(&self, i: u64) -> Node;
+    /// The node at height `z` whose global index is `i`, from its children.
+    fn node(&self, z: u32, i: u64, l: &Node, r: &Node) -> Node;
+
+    /// Leaves `first..first + out.len()`.
+    fn leaves(&self, first: u64, out: &mut [Node]) {
+        for (j, slot) in out.iter_mut().enumerate() {
+            *slot = self.leaf(first + j as u64);
+        }
+    }
+
+    /// The nodes at height `z` whose global indices start at `first`, from `children`, twice as many.
+    fn nodes(&self, z: u32, first: u64, children: &[Node], out: &mut [Node]) {
+        for (j, slot) in out.iter_mut().enumerate() {
+            *slot = self.node(z, first + j as u64, &children[2 * j], &children[2 * j + 1]);
+        }
+    }
+}
+
+/// Root of the tree over leaves `offset + i`, i < 2^height, and the authentication path of leaf `offset + target`
+/// when a target is given. Nodes get their global indices, so a FORS tree starting at leaf i * 2^a gets the indices
+/// FIPS 205 Algorithm 15 uses.
+fn merkle<T: TreeHash>(
     height: usize,
     offset: u64,
     target: Option<u64>,
-    leaf: &L,
-    node: &H,
-) -> (Node, Vec<Node>)
-where
-    L: Fn(u64) -> Node + Sync,
-    H: Fn(u32, u64, &Node, &Node) -> Node + Sync,
-{
+    tree: &T,
+) -> (Node, Vec<Node>) {
     if height <= TASK_HEIGHT {
-        let level: Vec<Node> = (0..1u64 << height).map(|i| leaf(offset + i)).collect();
-        return reduce(level, 0, height, offset, target, node, false);
+        let mut level = vec![[0u8; N]; 1 << height];
+        tree.leaves(offset, &mut level);
+        return reduce(level, 0, height, offset, target, tree);
     }
     let top = height - TASK_HEIGHT;
     let subtrees: Vec<(Node, Vec<Node>)> = map_range(1u64 << top, |s| {
         let sub_target = target
             .filter(|t| t >> TASK_HEIGHT == s)
             .map(|t| t & ((1 << TASK_HEIGHT) - 1));
-        merkle(
-            TASK_HEIGHT,
-            offset + (s << TASK_HEIGHT),
-            sub_target,
-            leaf,
-            node,
-        )
+        merkle(TASK_HEIGHT, offset + (s << TASK_HEIGHT), sub_target, tree)
     });
     let mut auth = target
         .map(|t| subtrees[(t >> TASK_HEIGHT) as usize].1.clone())
@@ -451,43 +465,30 @@ where
         height,
         offset,
         target.map(|t| t >> TASK_HEIGHT),
-        node,
-        true,
+        tree,
     );
     auth.extend(top_auth);
     (root, auth)
 }
 
 /// Hashes `level` (nodes at height `from`) up to height `to`, collecting the siblings of `target`.
-fn reduce<H>(
+fn reduce<T: TreeHash>(
     mut level: Vec<Node>,
     from: usize,
     to: usize,
     offset: u64,
     mut target: Option<u64>,
-    node: &H,
-    parallel: bool,
-) -> (Node, Vec<Node>)
-where
-    H: Fn(u32, u64, &Node, &Node) -> Node + Sync,
-{
+    tree: &T,
+) -> (Node, Vec<Node>) {
     let mut auth = Vec::with_capacity(to - from);
     for z in from..to {
         if let Some(t) = target {
             auth.push(level[(t ^ 1) as usize]);
             target = Some(t >> 1);
         }
-        let base = offset >> (z + 1);
-        let pair = |j: u64| {
-            let left = 2 * j as usize;
-            node(z as u32 + 1, base + j, &level[left], &level[left + 1])
-        };
-        let half = level.len() as u64 / 2;
-        level = if parallel {
-            map_range(half, pair)
-        } else {
-            (0..half).map(pair).collect()
-        };
+        let mut next = vec![[0u8; N]; level.len() / 2];
+        tree.nodes(z as u32 + 1, offset >> (z + 1), &level, &mut next);
+        level = next;
     }
     (level[0], auth)
 }
@@ -534,6 +535,129 @@ fn xmss_node(ctx: &Ctx, adrs: &Adrs, z: u32, i: u64, l: &Node, r: &Node) -> Node
     ctx.thash(&a, &[l, r])
 }
 
+/// The XMSS tree at `adrs` (layer and tree set): WOTS+ public keys as leaves.
+struct XmssTree<'a> {
+    p: &'a Params,
+    ctx: &'a Ctx,
+    sk_seed: &'a Node,
+    adrs: Adrs,
+}
+
+/// For trees whose leaves are never built here (the levels above a tree cache).
+const NO_SEED: Node = [0; N];
+
+impl TreeHash for XmssTree<'_> {
+    fn leaf(&self, i: u64) -> Node {
+        xmss_leaf(self.p, self.ctx, self.sk_seed, &self.adrs, i)
+    }
+    fn node(&self, z: u32, i: u64, l: &Node, r: &Node) -> Node {
+        xmss_node(self.ctx, &self.adrs, z, i, l, r)
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn leaves(&self, first: u64, out: &mut [Node]) {
+        self.leaves_in_lanes::<[core::arch::wasm32::v128; 2], 8>(first, out);
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn nodes(&self, z: u32, first: u64, children: &[Node], out: &mut [Node]) {
+        self.nodes_in_lanes::<[core::arch::wasm32::v128; 2], 8>(z, first, children, out);
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+impl XmssTree<'_> {
+    fn leaves_in_lanes<L: lanes::Lanes<W>, const W: usize>(&self, first: u64, out: &mut [Node]) {
+        lanes::in_groups(
+            out,
+            |j| self.leaf(first + j as u64),
+            |j| {
+                wots_pk_gen_lanes::<L, W>(
+                    self.p,
+                    self.ctx,
+                    self.sk_seed,
+                    &self.adrs,
+                    first + j as u64,
+                )
+            },
+        );
+    }
+
+    fn nodes_in_lanes<L: lanes::Lanes<W>, const W: usize>(
+        &self,
+        z: u32,
+        first: u64,
+        children: &[Node],
+        out: &mut [Node],
+    ) {
+        lanes::in_groups(
+            out,
+            |j| self.node(z, first + j as u64, &children[2 * j], &children[2 * j + 1]),
+            |j| {
+                let adrs: [Adrs; W] = std::array::from_fn(|k| {
+                    let mut a = self.adrs;
+                    a.set_type_and_clear(TREE);
+                    a.height = z;
+                    a.index = (first + (j + k) as u64) as u32;
+                    a
+                });
+                let pairs: [[&[u8]; 2]; W] = std::array::from_fn(|k| {
+                    [&children[2 * (j + k)][..], &children[2 * (j + k) + 1][..]]
+                });
+                lanes::thash_lanes::<L, W>(self.ctx, &adrs, std::array::from_fn(|k| &pairs[k][..]))
+            },
+        );
+    }
+}
+
+/// [`wots_pk_gen`] for key pairs `first..first + W` of the XMSS tree at `adrs`, in lanes.
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+fn wots_pk_gen_lanes<L: lanes::Lanes<W>, const W: usize>(
+    p: &Params,
+    ctx: &Ctx,
+    sk_seed: &Node,
+    adrs: &Adrs,
+    first: u64,
+) -> [Node; W] {
+    let base: [Adrs; W] = std::array::from_fn(|k| {
+        let mut a = *adrs;
+        a.set_type_and_clear(WOTS_HASH);
+        a.keypair = (first + k as u64) as u32;
+        a
+    });
+    let seed: [&[u8]; 1] = [sk_seed];
+    let mut ends: [Vec<u8>; W] = std::array::from_fn(|_| Vec::with_capacity(p.wots_len() * N));
+    for i in 0..p.wots_len() as u32 {
+        let prf = base.map(|mut a| {
+            let keypair = a.keypair;
+            a.set_type_and_clear(WOTS_PRF);
+            a.keypair = keypair;
+            a.height = i;
+            a
+        });
+        let mut tmp = lanes::thash_lanes::<L, W>(ctx, &prf, [&seed[..]; W]);
+        for step in 0..p.w() - 1 {
+            let hash = base.map(|mut a| {
+                a.height = i;
+                a.index = step;
+                a
+            });
+            let prev = tmp;
+            let inputs: [[&[u8]; 1]; W] = std::array::from_fn(|k| [&prev[k][..]]);
+            tmp = lanes::thash_lanes::<L, W>(ctx, &hash, std::array::from_fn(|k| &inputs[k][..]));
+        }
+        for (end, node) in ends.iter_mut().zip(&tmp) {
+            end.extend_from_slice(node);
+        }
+    }
+    let pk = base.map(|mut a| {
+        let keypair = a.keypair;
+        a.set_type_and_clear(WOTS_PK);
+        a.keypair = keypair;
+        a
+    });
+    let inputs: [[&[u8]; 1]; W] = std::array::from_fn(|k| [&ends[k][..]]);
+    lanes::thash_lanes::<L, W>(ctx, &pk, std::array::from_fn(|k| &inputs[k][..]))
+}
+
 /// Root of the XMSS tree at `adrs` (layer and tree set) and the authentication path of `target`.
 fn xmss_tree(
     p: &Params,
@@ -542,9 +666,13 @@ fn xmss_tree(
     adrs: &Adrs,
     target: Option<u64>,
 ) -> (Node, Vec<Node>) {
-    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
-    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
-    merkle(p.hp, 0, target, &leaf, &node)
+    let tree = XmssTree {
+        p,
+        ctx,
+        sk_seed,
+        adrs: *adrs,
+    };
+    merkle(p.hp, 0, target, &tree)
 }
 
 // ----- tree cache for single-tree parameter sets ------------------------------------------------------------------
@@ -629,10 +757,14 @@ fn cached_count(p: &Params) -> usize {
 
 /// Nodes `from..to` at height CACHE_HEIGHT of the XMSS tree at `adrs`, one parallel task per subtree.
 fn xmss_level(p: &Params, ctx: &Ctx, sk_seed: &Node, adrs: &Adrs, from: u64, to: u64) -> Vec<Node> {
-    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
-    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
+    let tree = XmssTree {
+        p,
+        ctx,
+        sk_seed,
+        adrs: *adrs,
+    };
     map_range(to - from, |j| {
-        merkle(CACHE_HEIGHT, (from + j) << CACHE_HEIGHT, None, &leaf, &node).0
+        merkle(CACHE_HEIGHT, (from + j) << CACHE_HEIGHT, None, &tree).0
     })
 }
 
@@ -644,8 +776,13 @@ fn level_path(
     nodes: &[Node],
     target: Option<u64>,
 ) -> (Node, Vec<Node>) {
-    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
-    reduce(nodes.to_vec(), CACHE_HEIGHT, p.hp, 0, target, &node, false)
+    let tree = XmssTree {
+        p,
+        ctx,
+        sk_seed: &NO_SEED,
+        adrs: *adrs,
+    };
+    reduce(nodes.to_vec(), CACHE_HEIGHT, p.hp, 0, target, &tree)
 }
 
 /// The root of the CACHE_HEIGHT subtree that holds leaf `idx`, and the leaf's authentication path inside it.
@@ -656,16 +793,19 @@ fn subtree_auth_path(
     adrs: &Adrs,
     idx: u32,
 ) -> (Node, Vec<Node>) {
-    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
-    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
+    let tree = XmssTree {
+        p,
+        ctx,
+        sk_seed,
+        adrs: *adrs,
+    };
     let subtree = idx as u64 >> CACHE_HEIGHT;
     let in_subtree = idx as u64 & ((1 << CACHE_HEIGHT) - 1);
     merkle(
         CACHE_HEIGHT,
         subtree << CACHE_HEIGHT,
         Some(in_subtree),
-        &leaf,
-        &node,
+        &tree,
     )
 }
 
@@ -825,6 +965,85 @@ fn fors_node(ctx: &Ctx, adrs: &Adrs, z: u32, i: u64, l: &Node, r: &Node) -> Node
     a.height = z;
     a.index = i as u32;
     ctx.thash(&a, &[l, r])
+}
+
+/// The FORS trees of one key pair: `adrs` has type FORS_TREE and its key pair set.
+struct ForsTree<'a> {
+    ctx: &'a Ctx,
+    sk_seed: &'a Node,
+    adrs: Adrs,
+}
+
+impl TreeHash for ForsTree<'_> {
+    fn leaf(&self, i: u64) -> Node {
+        fors_leaf(self.ctx, self.sk_seed, &self.adrs, i)
+    }
+    fn node(&self, z: u32, i: u64, l: &Node, r: &Node) -> Node {
+        fors_node(self.ctx, &self.adrs, z, i, l, r)
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn leaves(&self, first: u64, out: &mut [Node]) {
+        self.leaves_in_lanes::<[core::arch::wasm32::v128; 2], 8>(first, out);
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn nodes(&self, z: u32, first: u64, children: &[Node], out: &mut [Node]) {
+        self.nodes_in_lanes::<[core::arch::wasm32::v128; 2], 8>(z, first, children, out);
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+impl ForsTree<'_> {
+    fn leaves_in_lanes<L: lanes::Lanes<W>, const W: usize>(&self, first: u64, out: &mut [Node]) {
+        lanes::in_groups(
+            out,
+            |j| self.leaf(first + j as u64),
+            |j| {
+                let index = |k: usize| (first + (j + k) as u64) as u32;
+                let prf: [Adrs; W] = std::array::from_fn(|k| {
+                    let mut a = self.adrs;
+                    a.set_type_and_clear(FORS_PRF);
+                    a.keypair = self.adrs.keypair;
+                    a.index = index(k);
+                    a
+                });
+                let seed: [&[u8]; 1] = [self.sk_seed];
+                let sk = lanes::thash_lanes::<L, W>(self.ctx, &prf, [&seed[..]; W]);
+                let leaf: [Adrs; W] = std::array::from_fn(|k| {
+                    let mut a = self.adrs;
+                    a.height = 0;
+                    a.index = index(k);
+                    a
+                });
+                let inputs: [[&[u8]; 1]; W] = std::array::from_fn(|k| [&sk[k][..]]);
+                lanes::thash_lanes::<L, W>(self.ctx, &leaf, std::array::from_fn(|k| &inputs[k][..]))
+            },
+        );
+    }
+
+    fn nodes_in_lanes<L: lanes::Lanes<W>, const W: usize>(
+        &self,
+        z: u32,
+        first: u64,
+        children: &[Node],
+        out: &mut [Node],
+    ) {
+        lanes::in_groups(
+            out,
+            |j| self.node(z, first + j as u64, &children[2 * j], &children[2 * j + 1]),
+            |j| {
+                let adrs: [Adrs; W] = std::array::from_fn(|k| {
+                    let mut a = self.adrs;
+                    a.height = z;
+                    a.index = (first + (j + k) as u64) as u32;
+                    a
+                });
+                let pairs: [[&[u8]; 2]; W] = std::array::from_fn(|k| {
+                    [&children[2 * (j + k)][..], &children[2 * (j + k) + 1][..]]
+                });
+                lanes::thash_lanes::<L, W>(self.ctx, &adrs, std::array::from_fn(|k| &pairs[k][..]))
+            },
+        );
+    }
 }
 
 /// fors_pkFromSig (Algorithm 17); `leaves` holds the index of the revealed leaf in each tree.
@@ -1136,6 +1355,54 @@ mod tests {
         let (keys_128s, none) = keygen_with_cache(&SHA2_128S, &[7u8; 48]);
         assert!(none.is_none());
         assert!(TreeCache::build(&SHA2_128S, &keys_128s).is_err());
+    }
+
+    #[test]
+    fn trees_hashed_in_lanes_match_one_at_a_time() {
+        let ctx = Ctx::new(&[3u8; N]);
+        let sk_seed = [4u8; N];
+        let one_at_a_time = |tree: &dyn TreeHash, first: u64, count: usize| {
+            (0..count)
+                .map(|j| tree.leaf(first + j as u64))
+                .collect::<Vec<_>>()
+        };
+        let children: Vec<Node> = (0..18u8).map(|i| [i.wrapping_mul(13); N]).collect();
+        let nodes_one_at_a_time = |tree: &dyn TreeHash, z: u32, first: u64| {
+            (0..children.len() / 2)
+                .map(|j| tree.node(z, first + j as u64, &children[2 * j], &children[2 * j + 1]))
+                .collect::<Vec<_>>()
+        };
+
+        let fors = ForsTree {
+            ctx: &ctx,
+            sk_seed: &sk_seed,
+            adrs: fors_adrs(0, 77),
+        };
+        let mut leaves = vec![[0u8; N]; 13]; // three groups of four and one more
+        fors.leaves_in_lanes::<[u32; 4], 4>(5 << 20, &mut leaves);
+        assert_eq!(leaves, one_at_a_time(&fors, 5 << 20, 13));
+        let mut nodes = vec![[0u8; N]; 9];
+        fors.nodes_in_lanes::<[u32; 8], 8>(3, 40, &children, &mut nodes);
+        assert_eq!(nodes, nodes_one_at_a_time(&fors, 3, 40));
+
+        for p in [SHA2_128_24, SHA2_128S] {
+            let xmss = XmssTree {
+                p: &p,
+                ctx: &ctx,
+                sk_seed: &sk_seed,
+                adrs: Adrs {
+                    layer: 2,
+                    tree: 9,
+                    ..Adrs::default()
+                },
+            };
+            let mut leaves = vec![[0u8; N]; 6];
+            xmss.leaves_in_lanes::<[u32; 8], 8>(4094, &mut leaves);
+            assert_eq!(leaves, one_at_a_time(&xmss, 4094, 6), "{}", p.name);
+            let mut nodes = vec![[0u8; N]; 9];
+            xmss.nodes_in_lanes::<[u32; 4], 4>(7, 12, &children, &mut nodes);
+            assert_eq!(nodes, nodes_one_at_a_time(&xmss, 7, 12), "{}", p.name);
+        }
     }
 
     #[test]

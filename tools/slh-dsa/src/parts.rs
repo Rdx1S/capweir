@@ -13,10 +13,10 @@
 //! carries SK.seed: it is as secret as the key.
 
 use crate::{
-    base_2b, cached_auth_path, cached_count, check_single_tree, climb, fors_adrs, fors_leaf,
-    fors_node, fors_pk_from_sig, fors_sk, h_msg, hmac_sha256, ht_sign, level_path, merkle, node_at,
-    pure_message, reduce, split_digest, subtree_auth_path, trunc, verify, xmss_level, Adrs, Ctx,
-    Keys, Node, Params, TreeCache, CACHE_HEIGHT, N,
+    base_2b, cached_auth_path, cached_count, check_single_tree, climb, fors_adrs, fors_pk_from_sig,
+    fors_sk, h_msg, hmac_sha256, ht_sign, level_path, merkle, node_at, pure_message, reduce,
+    split_digest, subtree_auth_path, trunc, verify, xmss_level, Adrs, Ctx, ForsTree, Keys, Node,
+    Params, TreeCache, CACHE_HEIGHT, N,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -198,12 +198,15 @@ pub fn fors_part(p: &Params, plan: &SignPlan, task: u32) -> Result<ForsPart, Str
     let height = plan.subtree_height(p);
     let ctx = Ctx::new(&plan.pk_seed);
     let adrs = fors_adrs(plan.idx_tree, plan.idx_leaf);
-    let leaf = |i: u64| fors_leaf(&ctx, &plan.sk_seed, &adrs, i);
-    let node = |z: u32, i: u64, l: &Node, r: &Node| fors_node(&ctx, &adrs, z, i, l, r);
+    let fors = ForsTree {
+        ctx: &ctx,
+        sk_seed: &plan.sk_seed,
+        adrs,
+    };
     let offset = (u64::from(tree) << p.a) + (u64::from(sub) << height);
     let revealed = u64::from(plan.leaves[tree as usize]);
     let target = (revealed >> height == u64::from(sub)).then(|| revealed & ((1 << height) - 1));
-    let (root, auth) = merkle(height, offset, target, &leaf, &node);
+    let (root, auth) = merkle(height, offset, target, &fors);
     Ok(ForsPart {
         plan: plan.tag(),
         tree,
@@ -298,7 +301,11 @@ pub fn finish(
     let keys = request.keys;
     let ctx = Ctx::new(&keys.pk_seed);
     let adrs = fors_adrs(plan.idx_tree, plan.idx_leaf);
-    let node = |z: u32, i: u64, l: &Node, r: &Node| fors_node(&ctx, &adrs, z, i, l, r);
+    let fors = ForsTree {
+        ctx: &ctx,
+        sk_seed: &keys.sk_seed,
+        adrs,
+    };
     let mut sig = Vec::with_capacity(p.sig_bytes());
     sig.extend_from_slice(&plan.r);
     for (tree, &revealed) in plan.leaves.iter().enumerate() {
@@ -333,20 +340,9 @@ pub fn finish(
             p.a,
             offset,
             Some(target.into()),
-            &node,
-            false,
+            &fors,
         );
-        if upper
-            != reduce(
-                roots,
-                height,
-                p.a,
-                offset,
-                Some(target.into()),
-                &node,
-                false,
-            )
-        {
+        if upper != reduce(roots, height, p.a, offset, Some(target.into()), &fors) {
             return Err(
                 "the FORS levels above the subtrees came out differently twice (a fault): nothing was signed".into(),
             );

@@ -1,0 +1,4 @@
+# The WebAssembly signer hashes four inputs at once with 128-bit SIMD (src/lanes.rs). Chrome 91, Firefox 89,
+# Safari 16.4 and Node.js 16.4 or newer run it.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

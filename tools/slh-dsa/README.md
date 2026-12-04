@@ -81,20 +81,25 @@ secret as the key.
 ## WebAssembly
 
 `wasm/` is the crate the SDK runs in Web Workers: `parts` behind a C interface with no imports (no wasm-bindgen,
-no WASI), 94 KB. The `parallel` feature, which pulls in rayon, is off there. Build it with `npm run build:wasm` in
+no WASI), 108 KB. The `parallel` feature, which pulls in rayon, is off there. Build it with `npm run build:wasm` in
 `sdk/`, which writes `sdk/wasm/slh-dsa-sha2-128-24.wasm` (needs `rustup target add wasm32-unknown-unknown`).
 
+WebAssembly has no SHA instructions, so the module hashes eight independent inputs at once with 128-bit SIMD
+(`src/lanes.rs`, built with `+simd128`): neighbouring leaves, and pairs of nodes on the same level. Two groups of
+four lanes run side by side, because one SHA-256 round is a long chain of dependent operations; the second chain
+fills the gaps. That is 1.8 times the speed of one hash at a time, close to what SIMD SHA-256 can do; the tests check
+the lane code against the scalar hash natively. The module needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari
+16.4 or Node.js 16.4 and newer.
+
 The SDK's compact signer (`createCompactPQSigner` in `sdk/src/compact`) splits each FORS tree into 16 subtrees of
-2^20 leaves, so a signature is 96 tasks of about 0.4 s plus the XMSS part, spread over one worker per core with
+2^20 leaves, so a signature is 96 tasks of about 0.2 s plus the XMSS part, spread over one worker per core with
 plain messages: no SharedArrayBuffer, so the page needs no cross-origin isolation. Measured on a 10-core laptop (4
 performance and 6 efficiency cores):
 
 | | Native (SHA instructions) | WebAssembly, one thread | Node, 10 worker threads | Chrome 158, 10 Web Workers |
 |---|---|---|---|---|
-| Signature with the tree cache | 0.9 s | 38 s | 6.7 s | 7.0 s |
-| Signature, redundant FORS trees | 1.8 s | | 13.5 s | |
-| Key generation (and its cache) | 4.0 s | about 150 s (estimated) | 27 s | 28 s (tree cache) |
+| Signature with the tree cache | 0.9 s | 22 s (38 s before SIMD) | 3.9 s | 4.2 s |
+| Signature, redundant FORS trees | 1.8 s | | 7.7 s | |
+| Key generation (and its cache) | 4.0 s | about 85 s (estimated) | 16 s | 17 s (tree cache) |
 
-Signatures, keys and tree caches are byte-identical to the native signer's. WebAssembly has no SHA instructions,
-and LLVM does not vectorize SHA-256 on its own (`+simd128` changes nothing); a four-lane SHA-256 over independent
-leaves is the next speed-up.
+Signatures, keys and tree caches are byte-identical to the native signer's.

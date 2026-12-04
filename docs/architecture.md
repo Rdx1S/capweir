@@ -138,9 +138,9 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
 - **Hot keys are classical.** Agent pocket keys are ordinary keys; the loss is bounded by the pocket, not prevented.
 - **L2 posture.** On an L2 the vault is only as post-quantum as the L2's proof system and admin keys.
 - **Signer ergonomics.** SLH-DSA-SHA2-128s signing takes about a second in JavaScript and signatures are 7.9 KB.
-  The compact set signs in about 0.9 s natively (`tools/slh-dsa`, with the key's tree cache) and in about 7 s in a
+  The compact set signs in about 0.9 s natively (`tools/slh-dsa`, with the key's tree cache) and in about 4 s in a
   browser or in Node through the SDK's WebAssembly signer on 10 workers, since WebAssembly has no SHA
-  instructions; a key takes about 30 s to generate there, once. Hardware wallets do not sign SLH-DSA Ethereum
+  instructions; a key takes about 16 s to generate there, once. Hardware wallets do not sign SLH-DSA Ethereum
   transactions yet, so the PQ key should live offline and be used rarely.
 - **Faults while signing.** Every signature is verified before it is released, but verification cannot see a fault
   inside a FORS tree, and such a signature leaks one-time key material once the same leaf signs again. Signers on

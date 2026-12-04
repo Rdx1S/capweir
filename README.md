@@ -57,9 +57,9 @@ Root operations are rare by design (setting budgets, freezing, migrating), so ev
 L1 and negligible on L2s. The compact set cuts a root transaction by two thirds. In exchange, a key must never
 sign more than 2^24 messages (NIST does not approve the draft sets for general-purpose use), and signing is heavier.
 With the key's 16 KiB tree cache, a signature takes about 1 s on a 10-core laptop with the Rust signer in
-[`tools/slh-dsa`](tools/slh-dsa/README.md), or about 7 s in a browser or in Node with the SDK's WebAssembly
-signer, which spreads the work over one worker per core. A key takes 4 s natively or about 30 s in WebAssembly,
-once:
+[`tools/slh-dsa`](tools/slh-dsa/README.md), or about 4 s in a browser or in Node with the SDK's WebAssembly
+signer, which spreads the work over one worker per core and hashes eight inputs at a time with SIMD. A key takes
+4 s natively or about 16 s in WebAssembly, once:
 
 ```ts
 import { createCompactPQSigner, pqOwnerDigest } from 'pq-vault-sdk'; // sdk/ in this repository
@@ -102,7 +102,7 @@ Requirements: [Foundry](https://getfoundry.sh) 1.x and Node.js 22.18 or newer (t
 
 ```sh
 git clone --recursive <repo-url> capweir && cd capweir
-(cd sdk && npm install && npm test)   # ~1.5 min: makes a compact key, signs in Node and, if installed, Chrome
+(cd sdk && npm install && npm test)   # ~1 min: makes a compact key, signs in Node and, if installed, Chrome
 (cd tools/slh-dsa && cargo build --release)   # optional: the compact-set Safe test, skipped without it
 (cd contracts && forge test)   # signs with real SLH-DSA keys through the SDK and the Rust signer (ffi)
 (cd keeper && npm install && npm test)   # the keeper against the real contracts on anvil
@@ -129,9 +129,8 @@ git clone --recursive <repo-url> capweir && cd capweir
 
 ## Roadmap
 
-1. Compact set: track SP 800-230 to its final version. The verifier (~150k gas), the Rust signer and the SDK's
-   WebAssembly signer on Web Workers are done; next for the latter is a four-lane SHA-256, since WebAssembly has
-   no SHA instructions (about 7 s per signature on a 10-core laptop today).
+1. Compact set: track SP 800-230 to its final version (the verifier, ~150k gas, the Rust signer and the SDK's
+   WebAssembly signer on Web Workers, about 4 s per signature on a 10-core laptop, are done).
 2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
 3. x402 client helpers. (The pocket keeper and monitor is in [`keeper/`](keeper/README.md).)
 4. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.

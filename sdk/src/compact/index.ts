@@ -1,5 +1,6 @@
 // The compact post-quantum signer: SLH-DSA-SHA2-128-24 (NIST SP 800-230, initial public draft) in WebAssembly,
-// spread over Web Workers in browsers and worker threads in Node.
+// spread over Web Workers in browsers and worker threads in Node. The module hashes eight inputs at a time with
+// WebAssembly SIMD (Chrome 91, Firefox 89, Safari 16.4, Node.js 16.4 or newer).
 //
 // A signature is about 0.3 billion SHA-256 compressions, almost all in six FORS trees of 2^24 leaves. Each tree is
 // built as 16 subtrees, so a signature is 96 independent tasks plus the path under its XMSS leaf. The module then
@@ -23,10 +24,10 @@ export const COMPACT_PQ_CACHE_BYTES = 16384;
 export const COMPACT_PQ_MAX_SIGNATURES = 2 ** 24;
 
 const FORS_TREES = 6;
-/** Each FORS tree is built as 2^SPLIT subtrees of 2^20 leaves, about 0.4 s each on one core. */
+/** Each FORS tree is built as 2^SPLIT subtrees of 2^20 leaves, about 0.2 s each on one core. */
 const SPLIT = 4;
 const CACHE_NODES = 1024;
-/** Tree cache nodes per key generation task: 16 subtrees of 4,096 WOTS+ keys, about 2.4 s on one core. */
+/** Tree cache nodes per key generation task: 16 subtrees of 4,096 WOTS+ keys, about 1.3 s on one core. */
 const NODES_PER_TASK = 16;
 
 export interface CompactPQKeyPair {

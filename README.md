@@ -84,6 +84,7 @@ contracts/                  Foundry project
 sdk/                        TypeScript SDK (viem + noble-post-quantum)
   src/pq.ts                 key generation, signing, PQOwner digests
   src/compact/              the compact set in WebAssembly, spread over Web Workers or worker threads
+  src/pocket.ts             read a pocket on chain; a guard that makes an x402 client budget-aware
   wasm/                     the signer module, built from tools/slh-dsa/wasm by scripts/build-wasm.ts
   src/safe.ts               Safe signature packing (ECDSA + contract signatures)
   src/messages.ts           EIP-712 digests for freezing and the escape hatch
@@ -132,10 +133,12 @@ git clone --recursive <repo-url> capweir && cd capweir
 1. Compact set: track SP 800-230 to its final version (the verifier, ~150k gas, the Rust signer and the SDK's
    WebAssembly signer on Web Workers, about 4 s per signature on a 10-core laptop, are done).
 2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
-3. x402 client helpers. (The pocket keeper and monitor is in [`keeper/`](keeper/README.md).)
-4. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.
-5. EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation).
-6. External audit.
+3. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.
+4. EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation).
+5. External audit.
 
 Done since the first prototype: the keeper ([`keeper/`](keeper/README.md)), the compact set's WebAssembly signer,
-and PQGuard for multisigs with several ECDSA owners.
+PQGuard for multisigs with several ECDSA owners, and x402 helpers: `createPocketPaymentGuard` plugs into a stock
+x402 client's policy and hooks, so an agent signs no payment its pocket cannot or should not make (wrong chain or
+token, above a per-payment limit, to a payee outside an allowlist, frozen, or short, optionally waiting for the
+keeper's refill).

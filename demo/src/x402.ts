@@ -7,10 +7,11 @@ import { ExactEvmScheme as ExactEvmClient } from '@x402/evm/exact/client';
 import { ExactEvmScheme as ExactEvmFacilitator } from '@x402/evm/exact/facilitator';
 import { ExactEvmScheme as ExactEvmServer } from '@x402/evm/exact/server';
 import { paymentMiddleware, x402ResourceServer } from '@x402/express';
-import { wrapFetchWithPaymentFromConfig } from '@x402/fetch';
+import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
 import express from 'express';
 import { type Address, type Hex, publicActions } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import type { PocketPaymentGuard } from '../../sdk/src/index.ts';
 import { walletFor } from './chain.ts';
 import { FACILITATOR_URL, MODE, NETWORK, PRICE, SERVER_PORT } from './config.ts';
 
@@ -77,12 +78,15 @@ export type Purchase =
   | { ok: true; data: { pair: string; price: number }; transaction?: string }
   | { ok: false; reason: string };
 
-/** The agent pays from its pocket with a stock x402 client: no Capweir code on the payment path. */
-export function createAgent(agentKey: Hex) {
+/**
+ * The agent pays from its pocket with a stock x402 client. With a `guard` (the SDK's pocket guard, installed on that
+ * client's policy and hooks) it checks the pocket before signing; without one there is no Capweir code on the
+ * payment path, and the pocket's cap still holds, because it is enforced on chain.
+ */
+export function createAgent(agentKey: Hex, guard?: PocketPaymentGuard) {
   const account = privateKeyToAccount(agentKey);
-  const fetchWithPayment = wrapFetchWithPaymentFromConfig(fetch, {
-    schemes: [{ network: NETWORK, client: new ExactEvmClient(account) }],
-  });
+  const client = x402Client.fromConfig({ schemes: [{ network: NETWORK, client: new ExactEvmClient(account) }] });
+  const fetchWithPayment = wrapFetchWithPayment(fetch, guard ? guard.install(client) : client);
   return {
     address: account.address,
     async buy(url: string): Promise<Purchase> {

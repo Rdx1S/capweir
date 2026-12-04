@@ -26,6 +26,7 @@ import {
   VAULT_FUNDING,
 } from './config.ts';
 import type { Keeper } from '../../keeper/src/index.ts';
+import { type PocketPaymentGuard, createPocketPaymentGuard } from '../../sdk/src/index.ts';
 import { type Deployment, ensureDeployment } from './deploy.ts';
 import { type DemoKeys, loadKeys } from './env.ts';
 import { startKeeper } from './keeper.ts';
@@ -99,6 +100,8 @@ async function main(): Promise<void> {
     await keeperTick(keeper, 'no refill due');
     await shop(agent, endpoint, 4);
     await keeperTick(keeper, "nothing due: this window's budget is used up");
+    const guarded = createAgent(keys.agent, await pocketGuard(deployment));
+    await refusedBeforeSigning(guarded, endpoint);
 
     step(5, `Window 2: the budget resets after ${POCKET_PERIOD}s`);
     await waitForNextWindow(deployment);
@@ -113,6 +116,7 @@ async function main(): Promise<void> {
     await directRefill(deployment, keys);
     info(`the agent can still spend what is already in its pocket (${usd(await usdcBalance(agent.address))}), no more:`);
     await shop(agent, endpoint, 3);
+    await refusedBeforeSigning(guarded, endpoint);
   } finally {
     await server.close();
   }
@@ -164,6 +168,22 @@ async function directRefill(deployment: Deployment, keys: DemoKeys): Promise<voi
   const result = await refill(deployment, keys);
   if (result.status === 'reverted') fail(`a direct refill by any account reverts on-chain with ${result.reason}`);
   else warn(`a direct refill went through: +${usd(result.amount)}`);
+}
+
+/** The SDK's pocket guard for the agent's pocket: what a budget-aware agent installs on its x402 client. */
+function pocketGuard(deployment: Deployment): Promise<PocketPaymentGuard> {
+  return createPocketPaymentGuard({
+    client: publicClient,
+    pocket: { pocketModule: deployment.pocketModule, safe: deployment.safe, id: POCKET_ID },
+    network: NETWORK,
+  });
+}
+
+/** A budget-aware agent asks its pocket first, and signs nothing it cannot pay. */
+async function refusedBeforeSigning(agent: Agent, endpoint: string): Promise<void> {
+  const purchase = await agent.buy(endpoint);
+  if (purchase.ok) warn(`the guarded agent paid: ${purchase.data.pair} ${purchase.data.price.toFixed(2)}`);
+  else info(`with the SDK's pocket guard on the same client, nothing is signed: ${purchase.reason}`);
 }
 
 async function shop(agent: Agent, endpoint: string, attempts: number): Promise<void> {

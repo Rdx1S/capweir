@@ -9,11 +9,12 @@ A two-minute, end-to-end run on Base Sepolia:
 3. **Paid API.** `GET /market-data` costs $0.01 in USDC over [x402](https://x402.org) (`@x402/express`).
 4. **Window 1.** The keeper ([`keeper/`](../keeper/README.md)) starts watching the vault and tops up the pocket.
    The agent, a stock `@x402/fetch` client with no Capweir code, buys data until its pocket is empty; the next
-   payment is refused and no refill is due.
+   payment is refused and no refill is due. The same client with the SDK's pocket guard installed signs nothing
+   at that point and says why: the pocket is short, and when the next window opens.
 5. **Window 2.** The budget resets; the pocket is topped up again.
 6. **Brake.** The owner freezes the vault with the post-quantum key alone. The signature needs no transaction
    from the key: the keeper relays it after simulating it, then reports the freeze. Refills now revert with
-   `Frozen()`; the agent can spend only what is already in its pocket.
+   `Frozen()`; the agent can spend only what is already in its pocket, and the guarded agent stops paying.
 
 The agent's pocket never holds ETH or any key to the vault, and the x402 facilitator pays settlement gas.
 

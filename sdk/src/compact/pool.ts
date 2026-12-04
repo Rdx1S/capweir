@@ -12,9 +12,10 @@ export type WorkerReply =
   | { kind: 'ready' }
   | { kind: 'init-failed'; error: string }
   | { kind: 'done'; id: number; result: Uint8Array }
-  | { kind: 'failed'; id: number; error: string };
+  | { kind: 'failed'; id: number; error: string; fatal?: boolean };
 
-interface Endpoint {
+/** A started worker, as the pool sees it. */
+export interface Endpoint {
   post(message: WorkerMessage): void;
   terminate(): void;
   /** Node: whether the worker thread holds the process open; an idle one does not. */
@@ -44,13 +45,23 @@ export interface Submitted {
   readonly task: Task;
 }
 
+/** Starts a worker that sends its replies to `onReply`, and reports its death to `onFailure`. */
+export type StartWorker = (onReply: (reply: WorkerReply) => void, onFailure: (error: Error) => void) => Promise<Endpoint>;
+
 const inNode = typeof process === 'object' && typeof process.versions?.node === 'string';
 
-async function startWorker(onReply: (reply: WorkerReply) => void, onFailure: (error: Error) => void): Promise<Endpoint> {
+/** The error an aborted signal stands for: its reason, or an Error saying so. */
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error(reason === undefined ? 'aborted' : `aborted: ${String(reason)}`);
+}
+
+export const startWorker: StartWorker = async (onReply, onFailure) => {
   if (inNode) {
-    const { Worker } = await import('node:worker_threads');
+    const { Worker } = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:worker_threads');
     const worker = new Worker(new URL('./worker.ts', import.meta.url));
     worker.on('message', onReply);
+    worker.on('messageerror', () => onFailure(new Error('a signer worker sent a message that could not be read')));
     worker.on('error', onFailure);
     worker.on('exit', (code) => onFailure(new Error(`a signer worker stopped (exit code ${code})`)));
     return {
@@ -67,7 +78,7 @@ async function startWorker(onReply: (reply: WorkerReply) => void, onFailure: (er
   };
   worker.onmessageerror = () => onFailure(new Error('a signer worker sent a message that could not be read'));
   return { post: (message) => worker.postMessage(message), terminate: () => worker.terminate(), hold: () => {} };
-}
+};
 
 /** The tasks of one operation of the signer, such as one signature. */
 export class Job {
@@ -111,30 +122,34 @@ export class Job {
 export class WorkerPool {
   readonly size: number;
   readonly #load: () => Promise<WebAssembly.Module>;
+  readonly #spawn: StartWorker;
   readonly #slots = new Set<Slot>();
   #module: Promise<WebAssembly.Module> | undefined;
   #queue: Task[] = [];
   #nextId = 1;
   #closed = false;
-  /** Why the last worker failed to start; no new worker starts until one does, or until none is left. */
+  /** Why the last worker failed to start. No new worker starts during this operation, unless one does start. */
   #broken: Error | undefined;
 
-  constructor(size: number, load: () => Promise<WebAssembly.Module>) {
+  constructor(size: number, load: () => Promise<WebAssembly.Module>, spawn: StartWorker = startWorker) {
+    if (!Number.isInteger(size) || size < 1) throw new RangeError(`a pool needs a whole number of workers, got ${size}`);
     this.size = size;
     this.#load = load;
+    this.#spawn = spawn;
   }
 
   /** Runs `body` with a job that is cancelled when `body` fails, when `signal` aborts, and when `body` ends. */
   async within<T>(signal: AbortSignal | undefined, body: (job: Job) => Promise<T>): Promise<T> {
     if (this.#closed) throw new Error('the signer is closed');
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw abortError(signal);
+    this.#broken = undefined; // a new operation tries again to start the workers that failed to start
     const job = new Job(
       (task) => this.#enqueue(task),
       (cancelled) => {
         this.#queue = this.#queue.filter((task) => task.job !== cancelled);
       },
     );
-    const abort = () => job.cancel(signal?.reason instanceof Error ? signal.reason : new Error('aborted'));
+    const abort = () => job.cancel(signal ? abortError(signal) : new Error('aborted'));
     signal?.addEventListener('abort', abort, { once: true });
     try {
       return await body(job);
@@ -204,7 +219,7 @@ export class WorkerPool {
     module.catch(() => {}); // awaited below, after the worker starts: not an unhandled rejection meanwhile
     void (async () => {
       try {
-        const endpoint = await startWorker(
+        const endpoint = await this.#spawn(
           (reply) => this.#onReply(slot, reply),
           (error) => this.#onFailure(slot, error),
         );
@@ -237,6 +252,7 @@ export class WorkerPool {
     slot.endpoint?.hold(false);
     if (reply.kind === 'done') task.settle(undefined, reply.result);
     else task.settle(new Error(reply.error));
+    if (reply.kind === 'failed' && reply.fatal) this.#stop(slot); // it lost its module: a new worker takes over
     this.#dispatch();
   }
 

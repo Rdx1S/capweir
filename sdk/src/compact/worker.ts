@@ -55,18 +55,21 @@ async function handle(message: WorkerMessage): Promise<WorkerReply> {
   try {
     return { kind: 'done', id: message.id, result: run(message.op, message.args) };
   } catch (err) {
-    // A trap (out of memory, a bug) can leave the instance half-way through an operation: start a fresh one.
-    if (err instanceof WebAssembly.RuntimeError && module) {
-      signer = await SignerWasm.instantiate(module).catch(() => undefined);
+    const error = err instanceof Error ? err.message : String(err);
+    // A trap (out of memory, a bug) can leave the instance half-way through an operation: start a fresh one. If
+    // that fails too, this worker is of no more use, and says so, so that the pool replaces it.
+    if (err instanceof WebAssembly.RuntimeError || !signer) {
+      signer = module ? await SignerWasm.instantiate(module).catch(() => undefined) : undefined;
+      if (!signer) return { kind: 'failed', id: message.id, error, fatal: true };
     }
-    return { kind: 'failed', id: message.id, error: err instanceof Error ? err.message : String(err) };
+    return { kind: 'failed', id: message.id, error };
   }
 }
 
 const transfer = (reply: WorkerReply): ArrayBuffer[] => (reply.kind === 'done' ? [reply.result.buffer as ArrayBuffer] : []);
 
 if (typeof process === 'object' && typeof process.versions?.node === 'string') {
-  const { parentPort } = await import('node:worker_threads');
+  const { parentPort } = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:worker_threads');
   const port = parentPort;
   if (!port) throw new Error('worker.ts runs as a worker thread of the compact signer');
   port.on('message', async (message: WorkerMessage) => {

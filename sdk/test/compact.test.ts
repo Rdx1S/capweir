@@ -2,6 +2,7 @@
 // in contracts/test/fixtures, in Node worker threads and in Chrome's Web Workers. Generating the fixture key takes
 // about half a minute on a 10-core laptop; the whole file a little over a minute.
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
 import { type Address, type Hex, concatHex, keccak256, size, slice, toBytes } from 'viem';
@@ -12,6 +13,7 @@ import {
   createCompactPQSigner,
   pqOwnerDigest,
 } from '../src/index.ts';
+import { SignerWasm } from '../src/compact/wasm.ts';
 import { chromePath, openPage, serveSdk } from './browser.ts';
 
 interface Fixture {
@@ -29,6 +31,7 @@ const flip = (hex: Hex, byte: number): Hex => {
   bytes[byte] ^= 1;
   return `0x${Buffer.from(bytes).toString('hex')}`;
 };
+const bytesOf = (hex: Hex) => Uint8Array.from(Buffer.from(hex.slice(2), 'hex'));
 const ownerDigest = pqOwnerDigest({
   chainId: fixture.pqOwner.chainId,
   pqOwner: fixture.pqOwner.address,
@@ -141,6 +144,70 @@ describe('the compact signer', { timeout: 600_000 }, () => {
     const missing = createCompactPQSigner({ workers: 1, wasm: new URL('file:///nonexistent/signer.wasm') });
     await assert.rejects(missing.verify(keys.publicKey, deterministic.message, deterministic.signature), /ENOENT/);
     missing.close();
+  });
+
+  test('refuses worker counts and inputs that are not what they claim', async () => {
+    for (const workers of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(() => createCompactPQSigner({ workers }), RangeError, String(workers));
+    }
+    // From JavaScript, new Uint8Array(48) would be 48 zero bytes: a key anyone can derive.
+    await assert.rejects(signer.generateKeyPair(48 as never), /seed: expected 0x-prefixed hex or a Uint8Array/);
+    await assert.rejects(signer.generateKeyPair(new ArrayBuffer(48) as never), TypeError);
+    await assert.rejects(signer.generateKeyPair({ length: 48 } as never), TypeError);
+  });
+
+  test('the module refuses forged parts, even with the plan’s tag', async () => {
+    const wasm = await SignerWasm.instantiate(await WebAssembly.compile(readFileSync(new URL('../wasm/slh-dsa-sha2-128-24.wasm', import.meta.url))));
+    const [sk, msg, cache] = [bytesOf(keys.secretKey), bytesOf(deterministic.message), bytesOf(keys.cache)];
+    const plan = wasm.plan(sk, msg, null, cache, 4);
+    const view = new DataView(plan.buffer, plan.byteOffset);
+    const leaves = Array.from({ length: 6 }, (_, tree) => view.getUint32(72 + 4 * tree, true));
+    // 96 FORS parts in the right format, random roots and paths: once accepted, as long as R matched.
+    const forge = (tag: Uint8Array) => {
+      const parts: Uint8Array[] = [];
+      for (let task = 0; task < 96; task++) {
+        const [tree, sub] = [task >> 4, task & 15];
+        const holds = leaves[tree] >> 20 === sub;
+        const part = new Uint8Array(4 + 16 + 16 + 16 + (holds ? 20 * 16 : 0));
+        const fields = new DataView(part.buffer);
+        part.set(new TextEncoder().encode('FRS2'));
+        part.set(tag, 4);
+        [tree, sub, 4, holds ? 20 : 0].forEach((value, i) => fields.setUint32(20 + 4 * i, value, true));
+        part.set(randomBytes(part.length - 36), 36);
+        parts.push(part);
+      }
+      return Buffer.concat(parts);
+    };
+    const tag = createHash('sha256').update(plan).digest().subarray(0, 16);
+    assert.throws(() => wasm.finish(sk, msg, null, cache, forge(randomBytes(16)), 4, false), /built from another plan/);
+    assert.throws(() => wasm.finish(sk, msg, null, cache, forge(tag), 4, false), /does not lead from the revealed leaf/);
+  });
+
+  test('the module answers malformed input with errors, never a trap', async () => {
+    const wasm = await SignerWasm.instantiate(await WebAssembly.compile(readFileSync(new URL('../wasm/slh-dsa-sha2-128-24.wasm', import.meta.url))));
+    const noise = () => randomBytes(Math.floor(Math.random() * 400));
+    const calls: (() => unknown)[] = [
+      () => wasm.forsPart(noise(), Math.floor(Math.random() * 2 ** 32)),
+      () => wasm.xmssPart(noise()),
+      () => wasm.finish(noise(), noise(), noise(), noise(), noise(), Math.floor(Math.random() * 300), Math.random() < 0.5),
+      () => wasm.cacheNodes(noise(), noise(), Math.floor(Math.random() * 2 ** 32), Math.floor(Math.random() * 2 ** 32)),
+      () => wasm.keygenFinish(noise(), noise()),
+      () => wasm.cacheFinish(noise(), noise()),
+      () => wasm.checkCache(noise(), noise()),
+      () => wasm.plan(noise(), noise(), noise(), noise(), Math.floor(Math.random() * 2 ** 32)),
+    ];
+    for (let i = 0; i < 2000; i++) {
+      try {
+        calls[i % calls.length]();
+      } catch (err) {
+        assert.ok(!(err instanceof WebAssembly.RuntimeError), `call ${i % calls.length} trapped: ${err}`);
+      }
+    }
+    assert.ok(!wasm.verify(bytesOf(keys.publicKey), bytesOf(deterministic.message), randomBytes(3856)));
+  });
+
+  test('rebuilds the tree cache of a secret key', { skip: chromePath ? 'the Chrome test below covers it' : false }, async () => {
+    assert.equal(await signer.buildCache(keys.secretKey), keys.cache);
   });
 
   describe('in Chrome, on Web Workers', { skip: chromePath ? false : 'no Chrome found (set CHROME_PATH)' }, () => {

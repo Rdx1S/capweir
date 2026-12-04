@@ -2,9 +2,10 @@
 // spread over Web Workers in browsers and worker threads in Node.
 //
 // A signature is about 0.3 billion SHA-256 compressions, almost all in six FORS trees of 2^24 leaves. Each tree is
-// built as 16 subtrees, so a signature is 96 independent tasks plus the path under its XMSS leaf; the module
-// assembles the parts, checks that every one belongs to this signature, and verifies the result before returning
-// it. Workers exchange plain messages: no SharedArrayBuffer, so the page needs no cross-origin isolation.
+// built as 16 subtrees, so a signature is 96 independent tasks plus the path under its XMSS leaf. The module then
+// recomputes the plan, refuses parts built from any other plan (each carries the plan's hash), checks the revealed
+// leaves against their parts and verifies the result before returning it. Workers exchange plain messages: no
+// SharedArrayBuffer, so the page needs no cross-origin isolation.
 //
 // This file imports nothing at run time, so it loads as it is in a browser, without viem.
 import type { Hex } from 'viem';
@@ -60,12 +61,13 @@ export interface CompactSignOptions extends CompactTaskOptions {
 }
 
 export interface CompactSignerOptions {
-  /** Number of workers. Defaults to the number of logical cores, at most 16. */
+  /** Number of workers, a whole number from 1. Defaults to the number of logical cores, at most 16. */
   workers?: number;
   /**
-   * The signer module: compiled, as bytes, or where to load it from. Defaults to sdk/wasm/slh-dsa-sha2-128-24.wasm,
-   * which bundlers that understand `new URL(..., import.meta.url)` (Vite, webpack 5, esbuild with a plugin) ship
-   * as an asset.
+   * The signer module: compiled, as bytes, or where to load it from (a URL, or in Node also a file path). Defaults
+   * to sdk/wasm/slh-dsa-sha2-128-24.wasm. Bundlers that follow `new URL(..., import.meta.url)` ship it, and the
+   * worker, as assets; the `node:` imports are marked for webpack and Vite to leave alone. Tested in Node and in
+   * Chrome without a bundler.
    */
   wasm?: WebAssembly.Module | BufferSource | URL | string;
 }
@@ -81,6 +83,7 @@ export interface CompactPQSigner {
    * PQOwner, sign `pqOwnerDigest(...)`.
    */
   sign(secretKey: Hex | Uint8Array, message: Hex | Uint8Array, options: CompactSignOptions): Promise<Hex>;
+  /** False for a signature that does not verify, including one of the wrong length; throws for a malformed key or message. */
   verify(publicKey: Hex | Uint8Array, message: Hex | Uint8Array, signature: Hex | Uint8Array): Promise<boolean>;
   /** Stops the workers. Unfinished operations fail; later ones throw. */
   close(): void;
@@ -89,7 +92,10 @@ export interface CompactPQSigner {
 /** Creates the signer. Workers start on first use; in Node, idle workers do not keep the process alive. */
 export function createCompactPQSigner(options: CompactSignerOptions = {}): CompactPQSigner {
   const cores = globalThis.navigator?.hardwareConcurrency || 4;
-  const workers = Math.max(1, Math.floor(options.workers ?? Math.min(16, cores)));
+  const workers = options.workers ?? Math.min(16, cores);
+  if (!Number.isInteger(workers) || workers < 1) {
+    throw new RangeError(`workers must be a whole number from 1, got ${options.workers}`);
+  }
   const pool = new WorkerPool(workers, () => loadModule(options.wasm));
 
   const cacheParts = async (
@@ -174,18 +180,26 @@ export function createCompactPQSigner(options: CompactSignerOptions = {}): Compa
 async function loadModule(source: CompactSignerOptions['wasm']): Promise<WebAssembly.Module> {
   if (source instanceof WebAssembly.Module) return source;
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return WebAssembly.compile(source);
-  // A string is resolved like a link on the page (in Node, against this file).
-  const url =
-    source === undefined
-      ? new URL('../../wasm/slh-dsa-sha2-128-24.wasm', import.meta.url)
-      : new URL(source, globalThis.location?.href ?? import.meta.url);
+  const url = source === undefined ? new URL('../../wasm/slh-dsa-sha2-128-24.wasm', import.meta.url) : await locate(source);
   if (url.protocol === 'file:') {
-    const { readFile } = await import('node:fs/promises');
+    const { readFile } = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:fs/promises');
     return WebAssembly.compile(await readFile(url));
   }
   const response = await fetch(url);
   if (!response.ok) throw new Error(`could not load the signer module from ${url}: HTTP ${response.status}`);
   return WebAssembly.compile(await response.arrayBuffer());
+}
+
+/** Where a `wasm` option string points: a URL, resolved like a link on the page; in Node, a file path. */
+async function locate(source: URL | string): Promise<URL> {
+  if (source instanceof URL) return source;
+  if (globalThis.location !== undefined) return new URL(source, globalThis.location.href);
+  if (/^(?:https?|file|data|blob):/i.test(source)) return new URL(source);
+  const [{ resolve }, { pathToFileURL }] = await Promise.all([
+    import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:path'),
+    import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:url'),
+  ]);
+  return pathToFileURL(resolve(source));
 }
 
 function toBytes(value: Hex | Uint8Array, length: number | undefined, label: string): Uint8Array {
@@ -194,8 +208,11 @@ function toBytes(value: Hex | Uint8Array, length: number | undefined, label: str
     if (!/^0x(?:[0-9a-fA-F]{2})*$/.test(value)) throw new TypeError(`${label}: expected 0x-prefixed hex`);
     bytes = new Uint8Array((value.length - 2) / 2);
     for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(value.slice(2 + 2 * i, 4 + 2 * i), 16);
+  } else if (value instanceof Uint8Array) {
+    bytes = value.slice(); // a copy, so the caller can reuse its buffer while the workers run
   } else {
-    bytes = new Uint8Array(value); // a copy, so the caller can reuse its buffer while the workers run
+    // Not new Uint8Array(value): from a number it would make zeros, and a key from 48 zero bytes is anyone's.
+    throw new TypeError(`${label}: expected 0x-prefixed hex or a Uint8Array`);
   }
   if (length !== undefined && bytes.length !== length) {
     throw new RangeError(`${label}: expected ${length} bytes, got ${bytes.length}`);

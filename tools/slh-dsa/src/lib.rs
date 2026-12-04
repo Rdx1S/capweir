@@ -942,9 +942,11 @@ const NATIVE_SPLIT: u32 = 4;
 /// slh_sign in pure mode with an empty context. `opt_rand = None` signs deterministically (opt_rand = PK.seed).
 /// `cache`, for d = 1 sets only, spares rebuilding the XMSS tree and gives byte-identical signatures.
 ///
-/// Every signature is verified before it is returned, so a fault in the hypertree, the message digest or the key
-/// material produces an error instead of a bad signature. A fault inside a FORS tree is different: see
-/// [`sign_with`].
+/// Every signature is verified before it is returned. Its plan (R, the leaves, the digest behind them) is computed
+/// twice, once for the parts and once to assemble them, each part carries a hash of the plan it was built from, and
+/// each revealed FORS leaf must climb to the root its part reports. A fault in the hypertree, the digest, the plan
+/// or the key material therefore produces an error instead of a signature. A fault inside a FORS tree is
+/// different: see [`sign_with`].
 pub fn sign(
     p: &Params,
     keys: &Keys,

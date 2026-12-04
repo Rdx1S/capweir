@@ -45,9 +45,11 @@ the public key whenever it is loaded: a corrupted file or another key's cache is
 
 ## Safety checks
 
-- Every signature is verified before it is printed. A fault in the hypertree, in the message digest or between
-  computing the FORS public key and signing it, and key material that does not match its public key, produce an
-  error instead of a signature.
+- Every signature is verified before it is printed. Its plan (R, the leaves and the digest behind them) is computed
+  twice, once for the parts and once to assemble them; every part carries a hash of the plan it was built from; each
+  revealed FORS leaf must climb through its part's path to the root that part reports; and the levels above the
+  subtrees are built twice. A fault in the hypertree, the digest, the plan or the assembly, and key material that
+  does not match its public key, therefore produce an error instead of a signature.
 - Verification cannot catch a fault inside a FORS tree. A wrong node changes the FORS public key that the
   signature itself yields; the WOTS+ key signs that value, and the signature verifies. The harm comes later, when
   the same leaf signs again with the correct FORS key: its one-time WOTS+ key has then signed two different
@@ -65,9 +67,12 @@ the public key whenever it is loaded: a corrupted file or another key's cache is
 `parts` splits a signature into independent pieces. A plan fixes what the signature reveals (R, the XMSS leaf and
 one leaf per FORS tree); each FORS tree is then built as 2^split subtrees, each returning its root and, for the
 subtree that holds the revealed leaf, the path inside it; one more part is the path under the XMSS leaf.
-`parts::finish` recomputes the plan from the secret key, refuses parts built for another signature, subtree or split,
-compares the two copies of each part when redundant, assembles the signature and verifies it. Key generation splits
-the same way, into ranges of the tree cache's level. `sign` runs these pieces on rayon's threads; any split gives the
+`parts::finish` recomputes the plan from the secret key and refuses parts built from any other plan (each part
+carries a hash of the plan, SK.seed included), or for another subtree or split. It checks that each revealed leaf
+climbs to the root its part reports, compares the two copies of each part when redundant, builds the levels above
+the subtrees twice, assembles the signature and verifies it. Key generation splits the same way, into ranges of the
+tree cache's level; a fault there yields a key whose tree cache cannot be rebuilt and whose leaves in one subtree
+never sign, which leaks nothing (native key generation behaves the same). `sign` runs these pieces on rayon's threads; any split gives the
 same bytes, and the Rust tests check that against signatures of the single-pass signer this crate had before.
 
 Plans and parts serialize to bytes, so they can cross a message channel unread. A plan carries SK.seed and is as
@@ -76,7 +81,7 @@ secret as the key.
 ## WebAssembly
 
 `wasm/` is the crate the SDK runs in Web Workers: `parts` behind a C interface with no imports (no wasm-bindgen,
-no WASI), 91 KB. The `parallel` feature, which pulls in rayon, is off there. Build it with `npm run build:wasm` in
+no WASI), 94 KB. The `parallel` feature, which pulls in rayon, is off there. Build it with `npm run build:wasm` in
 `sdk/`, which writes `sdk/wasm/slh-dsa-sha2-128-24.wasm` (needs `rustup target add wasm32-unknown-unknown`).
 
 The SDK's compact signer (`createCompactPQSigner` in `sdk/src/compact`) splits each FORS tree into 16 subtrees of

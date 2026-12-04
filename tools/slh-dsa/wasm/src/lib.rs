@@ -3,7 +3,8 @@
 //! The module imports nothing: no wasm-bindgen, no WASI. The host copies each input into memory it gets from
 //! `alloc_buffer`, calls an operation, and reads the output (or an error message) at `output_ptr`/`output_len`.
 //! Every operation returns 0 on success and 1 on error. `free_buffer` wipes a buffer before freeing it and every
-//! call wipes the previous output, so secret inputs stay in memory no longer than the host keeps them.
+//! call wipes the previous output. That is hygiene, not a guarantee: copies of SK.seed that the signer makes on its
+//! own stack and heap are not wiped, nor are the host's (a worker clones each plan it receives).
 //!
 //! Safety, for every `unsafe extern "C"` function: each pointer and length pair must describe readable memory of
 //! this module, as `alloc_buffer` returns it, or have a length of 0.
@@ -21,10 +22,10 @@ thread_local! {
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Version of this interface; the SDK refuses a module with another.
+/// Version of this interface; the SDK refuses a module with another. 2: parts carry the tag of their plan.
 #[no_mangle]
 pub extern "C" fn abi_version() -> u32 {
-    1
+    2
 }
 
 #[no_mangle]
@@ -132,7 +133,7 @@ pub unsafe extern "C" fn sign_plan(
     })())
 }
 
-/// Builds FORS part `task` of a plan: one subtree, 2^(24 - split) leaves.
+/// Builds FORS part `task` of a plan: one subtree, 2^(24 - split) leaves, tagged with the plan's hash.
 #[no_mangle]
 pub unsafe extern "C" fn fors_part(plan: *const u8, plan_len: usize, task: u32) -> u32 {
     respond((|| {

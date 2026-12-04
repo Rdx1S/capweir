@@ -21,7 +21,7 @@ interface Exports {
 }
 
 /** The interface version this file speaks; the module reports its own through `abi_version`. */
-export const ABI_VERSION = 1;
+export const ABI_VERSION = 2;
 
 /** One instance of the signer module. Every method is synchronous and throws the module's error message. */
 export class SignerWasm {
@@ -98,13 +98,13 @@ export class SignerWasm {
     try {
       for (const bytes of inputs) {
         const len = bytes?.length ?? 0;
-        const ptr = len > 0 ? alloc_buffer(len) : 0;
+        const ptr = len > 0 ? alloc_buffer(len) >>> 0 : 0; // >>> 0: wasm32 pointers above 2 GiB come back negative
         if (len > 0 && ptr === 0) throw new Error('the signer module is out of memory');
         buffers.push([ptr, len]);
         if (bytes && len > 0) new Uint8Array(memory.buffer, ptr, len).set(bytes);
       }
       const status = operation(...buffers.flat(), ...numbers);
-      const output = new Uint8Array(memory.buffer, output_ptr(), output_len()).slice();
+      const output = new Uint8Array(memory.buffer, output_ptr() >>> 0, output_len() >>> 0).slice();
       if (status !== 0) throw new Error(new TextDecoder().decode(output));
       return output;
     } finally {

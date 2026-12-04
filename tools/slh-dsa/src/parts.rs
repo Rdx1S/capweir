@@ -4,26 +4,29 @@
 //! A SLH-DSA-SHA2-128-24 signature is dominated by its six FORS trees of 2^24 leaves. A [`SignPlan`] fixes what
 //! the signature reveals: R, the XMSS leaf and one leaf per FORS tree. [`fors_part`] then builds one of the 2^split
 //! subtrees of a FORS tree, and [`xmss_part`] the authentication path under the XMSS leaf. [`finish`] recomputes
-//! the plan from the secret key, refuses any part built for another signature, subtree or split, assembles the
-//! signature and verifies it. Key generation splits the same way: [`cache_nodes`] builds a range of the tree
+//! the plan from the secret key, refuses any part built from another plan (each part carries a hash of the whole
+//! plan), checks that the revealed FORS leaves climb to the roots their parts report, builds the levels above the
+//! subtrees twice, assembles the signature and verifies it. Key generation splits the same way: [`cache_nodes`] builds a range of the tree
 //! cache's level, and [`keygen_finish`] or [`cache_finish`] puts the ranges together.
 //!
 //! Plans and parts serialize to bytes, so they can cross a message channel without the caller reading them. A plan
 //! carries SK.seed: it is as secret as the key.
 
 use crate::{
-    base_2b, cached_auth_path, cached_count, check_single_tree, fors_adrs, fors_leaf, fors_node,
-    fors_pk_from_sig, fors_sk, h_msg, hmac_sha256, ht_sign, level_path, merkle, node_at,
+    base_2b, cached_auth_path, cached_count, check_single_tree, climb, fors_adrs, fors_leaf,
+    fors_node, fors_pk_from_sig, fors_sk, h_msg, hmac_sha256, ht_sign, level_path, merkle, node_at,
     pure_message, reduce, split_digest, subtree_auth_path, trunc, verify, xmss_level, Adrs, Ctx,
     Keys, Node, Params, TreeCache, CACHE_HEIGHT, N,
 };
+use sha2::{Digest, Sha256};
+use std::fmt;
 
 /// Largest split: 2^10 subtrees per FORS tree.
 pub const MAX_SPLIT: u32 = 10;
 
 const PLAN_TAG: &[u8; 4] = b"PLN1";
-const FORS_TAG: &[u8; 4] = b"FRS1";
-const XMSS_TAG: &[u8; 4] = b"XMS1";
+const FORS_TAG: &[u8; 4] = b"FRS2";
+const XMSS_TAG: &[u8; 4] = b"XMS2";
 const NODES_TAG: &[u8; 4] = b"NOD1";
 
 /// What a signature is made from.
@@ -38,9 +41,9 @@ pub struct SignRequest<'a> {
 }
 
 /// What a signature reveals, fixed before any tree is built, and what its parts need to build them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignPlan {
-    /// The signature's randomizer R, which also marks the parts built for this signature.
+    /// The signature's randomizer R.
     pub r: Node,
     pub idx_tree: u64,
     pub idx_leaf: u32,
@@ -81,6 +84,13 @@ impl SignPlan {
             pk_seed: keys.pk_seed,
             sk_seed: keys.sk_seed,
         })
+    }
+
+    /// Trunc_n(SHA-256) of the serialized plan, SK.seed included. Every part carries the tag of the plan it was
+    /// built from, so a part built from another signature's plan, or from a copy of this one that a fault changed,
+    /// is refused.
+    pub fn tag(&self) -> Node {
+        trunc(&Sha256::digest(self.to_bytes()))
     }
 
     /// Number of FORS parts: k trees of 2^split subtrees. Part `task` is subtree `task mod 2^split` of tree
@@ -152,12 +162,26 @@ impl SignPlan {
     }
 }
 
+/// SK.seed stays out of debug output.
+impl fmt::Debug for SignPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignPlan")
+            .field("r", &self.r)
+            .field("idx_tree", &self.idx_tree)
+            .field("idx_leaf", &self.idx_leaf)
+            .field("leaves", &self.leaves)
+            .field("split", &self.split)
+            .field("pk_seed", &self.pk_seed)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One of the 2^split subtrees of a FORS tree: its root, and the revealed leaf's authentication path inside it when
 /// the subtree holds that leaf (empty otherwise).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForsPart {
-    /// R of the signature the part was built for.
-    pub r: Node,
+    /// The tag of the plan the part was built from ([`SignPlan::tag`]).
+    pub plan: Node,
     pub tree: u32,
     pub sub: u32,
     pub split: u32,
@@ -181,7 +205,7 @@ pub fn fors_part(p: &Params, plan: &SignPlan, task: u32) -> Result<ForsPart, Str
     let target = (revealed >> height == u64::from(sub)).then(|| revealed & ((1 << height) - 1));
     let (root, auth) = merkle(height, offset, target, &leaf, &node);
     Ok(ForsPart {
-        r: plan.r,
+        plan: plan.tag(),
         tree,
         sub,
         split: plan.split,
@@ -194,8 +218,8 @@ pub fn fors_part(p: &Params, plan: &SignPlan, task: u32) -> Result<ForsPart, Str
 /// for a d = 1 set signing with a tree cache. [`finish`] checks the root against the cache.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XmssPart {
-    /// R of the signature the part was built for.
-    pub r: Node,
+    /// The tag of the plan the part was built from ([`SignPlan::tag`]).
+    pub plan: Node,
     pub idx_leaf: u32,
     pub root: Node,
     pub auth: Vec<Node>,
@@ -211,7 +235,7 @@ pub fn xmss_part(p: &Params, plan: &SignPlan) -> Result<XmssPart, String> {
     };
     let (root, auth) = subtree_auth_path(p, &ctx, &plan.sk_seed, &adrs, plan.idx_leaf);
     Ok(XmssPart {
-        r: plan.r,
+        plan: plan.tag(),
         idx_leaf: plan.idx_leaf,
         root,
         auth,
@@ -230,13 +254,16 @@ pub fn finish(
     redundant: bool,
 ) -> Result<Vec<u8>, String> {
     let plan = SignPlan::new(p, request, split)?;
+    let tag = plan.tag();
     let height = plan.subtree_height(p);
     let tasks = plan.fors_tasks(p) as usize;
     let mut slots: Vec<Option<&ForsPart>> = vec![None; tasks];
     let mut copies = vec![0u32; tasks];
     for part in fors {
-        if part.r != plan.r {
-            return Err("a FORS part belongs to another signature".into());
+        if part.plan != tag {
+            return Err(
+                "a FORS part was built from another plan (another signature, or a fault)".into(),
+            );
         }
         if part.split != split || part.tree as usize >= p.k || part.sub >> split != 0 {
             return Err("a FORS part was built for another split".into());
@@ -278,18 +305,30 @@ pub fn finish(
         let offset = (tree as u64) << p.a;
         let subtrees = &slots[tree << split..(tree + 1) << split];
         let target = plan.target(p, tree);
-        sig.extend_from_slice(&fors_sk(
-            &ctx,
-            &keys.sk_seed,
-            &adrs,
-            offset + u64::from(revealed),
-        ));
-        for node in &subtrees[target as usize].auth {
-            sig.extend_from_slice(node);
+        let part = subtrees[target as usize];
+
+        // The secret is revealed from this plan, the path comes from a worker's: the leaf must climb through that
+        // path to the root the worker reported, or the signature would sign a FORS key that is not the key's.
+        let leaf_index = offset + u64::from(revealed);
+        let sk = fors_sk(&ctx, &keys.sk_seed, &adrs, leaf_index);
+        let mut a = adrs;
+        a.height = 0;
+        a.index = leaf_index as u32;
+        let leaf = ctx.thash(&a, &[&sk]);
+        let within = (u64::from(revealed) & ((1u64 << height) - 1)) as u32;
+        let path = part.auth.concat();
+        if climb(&ctx, &mut a, leaf, within, &path, height) != part.root {
+            return Err(
+                "a FORS part does not lead from the revealed leaf to its root (a fault): nothing was signed".into(),
+            );
         }
-        let roots = subtrees.iter().map(|part| part.root).collect();
-        let (_, upper) = reduce(
-            roots,
+        sig.extend_from_slice(&sk);
+        sig.extend_from_slice(&path);
+
+        // The levels above the subtrees, built twice: a fault in one computation stops the signature.
+        let roots: Vec<Node> = subtrees.iter().map(|part| part.root).collect();
+        let upper = reduce(
+            roots.clone(),
             height,
             p.a,
             offset,
@@ -297,7 +336,22 @@ pub fn finish(
             &node,
             false,
         );
-        for node in upper {
+        if upper
+            != reduce(
+                roots,
+                height,
+                p.a,
+                offset,
+                Some(target.into()),
+                &node,
+                false,
+            )
+        {
+            return Err(
+                "the FORS levels above the subtrees came out differently twice (a fault): nothing was signed".into(),
+            );
+        }
+        for node in upper.1 {
             sig.extend_from_slice(&node);
         }
     }
@@ -309,17 +363,21 @@ pub fn finish(
     };
     let auth0 = match (request.cache, xmss) {
         (Some(cache), part) => {
-            let lower = match part {
-                Some(part)
-                    if part.r == plan.r
-                        && part.idx_leaf == plan.idx_leaf
-                        && part.auth.len() == CACHE_HEIGHT =>
-                {
-                    Some((part.root, part.auth.clone()))
-                }
-                Some(_) => return Err("the XMSS part belongs to another signature".into()),
-                None => None,
-            };
+            let lower =
+                match part {
+                    Some(part)
+                        if part.plan == tag
+                            && part.idx_leaf == plan.idx_leaf
+                            && part.auth.len() == CACHE_HEIGHT =>
+                    {
+                        Some((part.root, part.auth.clone()))
+                    }
+                    Some(_) => return Err(
+                        "the XMSS part was built from another plan (another signature, or a fault)"
+                            .into(),
+                    ),
+                    None => None,
+                };
             Some(cached_auth_path(
                 p,
                 &ctx,
@@ -392,8 +450,9 @@ fn level(p: &Params, pk_seed: &Node, parts: &[NodesPart]) -> Result<Vec<Node>, S
             return Err("a tree cache part belongs to another key".into());
         }
         let from = part.from as usize;
-        let slots = level
-            .get_mut(from..from + part.nodes.len())
+        let slots = from
+            .checked_add(part.nodes.len())
+            .and_then(|to| level.get_mut(from..to))
             .ok_or("a tree cache part is out of range")?;
         for (slot, node) in slots.iter_mut().zip(&part.nodes) {
             if slot.replace(*node).is_some() {
@@ -469,7 +528,7 @@ impl Part {
         match self {
             Part::Fors(part) => {
                 out.extend_from_slice(FORS_TAG);
-                out.extend_from_slice(&part.r);
+                out.extend_from_slice(&part.plan);
                 for value in [part.tree, part.sub, part.split] {
                     out.extend_from_slice(&value.to_le_bytes());
                 }
@@ -477,7 +536,7 @@ impl Part {
             }
             Part::Xmss(part) => {
                 out.extend_from_slice(XMSS_TAG);
-                out.extend_from_slice(&part.r);
+                out.extend_from_slice(&part.plan);
                 out.extend_from_slice(&part.idx_leaf.to_le_bytes());
                 path(&mut out, &part.root, &part.auth);
             }
@@ -501,12 +560,12 @@ impl Part {
         while !input.is_empty() {
             let tag = input.take(4)?;
             parts.push(if tag == FORS_TAG {
-                let (r, tree, sub, split) =
+                let (plan, tree, sub, split) =
                     (input.node()?, input.u32()?, input.u32()?, input.u32()?);
                 let count = input.u32()?;
                 let root = input.node()?;
                 Part::Fors(ForsPart {
-                    r,
+                    plan,
                     tree,
                     sub,
                     split,
@@ -514,10 +573,10 @@ impl Part {
                     auth: input.nodes(count)?,
                 })
             } else if tag == XMSS_TAG {
-                let (r, idx_leaf, count) = (input.node()?, input.u32()?, input.u32()?);
+                let (plan, idx_leaf, count) = (input.node()?, input.u32()?, input.u32()?);
                 let root = input.node()?;
                 Part::Xmss(XmssPart {
-                    r,
+                    plan,
                     idx_leaf,
                     root,
                     auth: input.nodes(count)?,
@@ -797,6 +856,95 @@ mod tests {
             sign_with(&TOY, &keys, b"capweir", None, Some(&cache), true).unwrap(),
             expected
         );
+    }
+
+    /// Parts built from a copy of the plan that a fault changed. Before parts carried the plan's tag and the revealed
+    /// leaves were checked against them, a flipped leaf index inside the same subtree, or a flipped seed, gave a
+    /// signature that verified while its WOTS+ key had signed a wrong FORS public key, redundant or not.
+    #[test]
+    fn parts_built_from_a_corrupted_plan_are_refused() {
+        let (keys, cache) = toy();
+        let request = SignRequest {
+            keys: &keys,
+            msg: b"capweir",
+            opt_rand: None,
+            cache: Some(&cache),
+        };
+        let clean = SignPlan::new(&TOY, &request, 2).unwrap();
+        let clean_xmss = xmss_part(&TOY, &clean).unwrap();
+        let clean_fors: Vec<ForsPart> = (0..clean.fors_tasks(&TOY))
+            .map(|task| fors_part(&TOY, &clean, task).unwrap())
+            .collect();
+        // Byte offsets in the serialized plan: PK.seed, SK.seed, R, idx_leaf, then leaves[0] and leaves[3].
+        for offset in [4, 20, 36, 60, 72, 84] {
+            let mut bytes = clean.to_bytes();
+            bytes[offset] ^= 1;
+            let corrupted = SignPlan::from_bytes(&TOY, &bytes).unwrap();
+            let fors: Vec<ForsPart> = (0..corrupted.fors_tasks(&TOY))
+                .map(|task| fors_part(&TOY, &corrupted, task).unwrap())
+                .collect();
+            let xmss = xmss_part(&TOY, &corrupted).unwrap();
+            for xmss in [&xmss, &clean_xmss] {
+                assert!(
+                    finish(&TOY, &request, 2, &fors, Some(xmss), false).is_err(),
+                    "byte {offset}"
+                );
+                let twice = [fors.clone(), fors.clone()].concat();
+                assert!(
+                    finish(&TOY, &request, 2, &twice, Some(xmss), true).is_err(),
+                    "byte {offset}, redundant"
+                );
+            }
+            // One part from the corrupted copy among clean ones.
+            let mut mixed = clean_fors.clone();
+            let victim = mixed.iter().position(|part| part.auth.is_empty()).unwrap();
+            mixed[victim] = fors[victim].clone();
+            assert!(finish(&TOY, &request, 2, &mixed, Some(&clean_xmss), false).is_err());
+        }
+        assert!(finish(&TOY, &request, 2, &clean_fors, Some(&clean_xmss), false).is_ok());
+    }
+
+    #[test]
+    fn a_target_part_that_does_not_lead_to_its_root_is_refused() {
+        let (keys, cache) = toy();
+        let request = SignRequest {
+            keys: &keys,
+            msg: b"capweir",
+            opt_rand: None,
+            cache: Some(&cache),
+        };
+        let (fors, xmss) = parts_for(&TOY, &request, 2);
+        for flip in [
+            |part: &mut ForsPart| part.root[3] ^= 1,
+            |part: &mut ForsPart| part.auth[1][0] ^= 1,
+        ] {
+            let mut bad = fors.clone();
+            let target = bad.iter().position(|part| !part.auth.is_empty()).unwrap();
+            flip(&mut bad[target]);
+            let err = finish(&TOY, &request, 2, &bad, xmss.as_ref(), false).unwrap_err();
+            assert!(
+                err.contains("does not lead from the revealed leaf"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn plans_keep_the_secret_seed_out_of_debug_output() {
+        let mut seed = [0u8; 48];
+        seed[..16].fill(0xa1); // SK.seed
+        seed[16..32].fill(0xb2); // SK.prf
+        seed[32..].fill(0xc3); // PK.seed
+        let (keys, cache) = keygen_with_cache(&TOY, &seed);
+        let request = SignRequest {
+            keys: &keys,
+            msg: b"x",
+            opt_rand: None,
+            cache: cache.as_ref(),
+        };
+        let shown = format!("{:?}", SignPlan::new(&TOY, &request, 2).unwrap());
+        assert!(!shown.contains(&format!("{:?}", keys.sk_seed)), "{shown}");
+        assert!(shown.contains(&format!("{:?}", keys.pk_seed)), "{shown}");
     }
 
     #[test]

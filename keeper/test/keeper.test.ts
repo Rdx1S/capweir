@@ -208,7 +208,10 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     await keeper.tick();
     const [warning] = notifier.take().filter((a) => a.kind === 'ecdsa-quorum');
     assert.equal(warning.severity, 'warn');
-    assert.match(warning.message, /1 owner besides the PQOwner can meet the threshold of 1 without the post-quantum key/);
+    assert.match(
+      warning.message,
+      /1 owner other than the PQOwner can meet the threshold of 1 without the post-quantum key \(PQGuard is not installed\)/,
+    );
 
     // The owner installs PQGuard: the keeper knows it, and the warning clears.
     await chain.execSafe(safe, safe, chain.safeCall('setGuard', [chain.pqGuard]));
@@ -227,6 +230,31 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     assert.deepEqual(kinds(alerts), ['ChangedGuard', 'ecdsa-quorum']);
     assert.equal(alerts[0].severity, 'critical');
     assert.match(alerts[0].message, /transaction guard removed \(it was PQGuard\)/);
+  });
+
+  test('keeps warning while a fallback handler signs around PQGuard, and checks pqGuard at startup', async () => {
+    const { keeper, notifier, safe } = await setup();
+    // A handler set before the guard: Safe's handlers sign for the vault (ERC-1271) with any threshold of owners.
+    await chain.execSafe(safe, safe, chain.safeCall('setFallbackHandler', [chain.token]));
+    await chain.execSafe(safe, safe, chain.safeCall('setGuard', [chain.pqGuard]));
+    await keeper.tick();
+    const first = notifier.take();
+    assert.deepEqual(kinds(first), ['fallback-handler', 'watching', 'ecdsa-quorum']);
+    assert.match(first[1].message, /PQGuard on/);
+    assert.match(first[2].message, /the fallback handler 0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4} signs for the vault/);
+
+    // With the guard on, removing the handler takes the post-quantum key; then the warning clears.
+    await chain.execSafe(safe, safe, chain.safeCall('setFallbackHandler', ['0x0000000000000000000000000000000000000000']), {
+      asPq: true,
+    });
+    await keeper.tick();
+    assert.deepEqual(kinds(notifier.take().filter((a) => a.kind !== 'Refilled')), ['ChangedFallbackHandler', 'resolved']);
+
+    // A pqGuard that reads another escape hatch would let everything through: the keeper refuses to start.
+    await assert.rejects(
+      Keeper.create(chain.config(safe, { escapeHatch: chain.pocketModule }), { notifier: new MemoryNotifier() }),
+      /config\.pqGuard: 0x[0-9a-fA-F]{40} is not a PQGuard for the escape hatch/,
+    );
   });
 
   test('reports module and owner changes, and an escape hatch that can no longer run', async () => {

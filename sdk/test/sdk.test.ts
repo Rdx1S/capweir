@@ -51,3 +51,27 @@ test('Safe signatures are sorted by owner with contract data appended', () => {
   assert.equal(slice(packed, 162), contractData);
   assert.throws(() => packSafeSignatures([{ signer: low, kind: 'ecdsa', data: '0x01' }]));
 });
+
+test('packs exactly the threshold, with the PQOwner among them', () => {
+  const ecdsa = (byte: string) => `0x${byte.repeat(65)}` as Hex;
+  const owners = [
+    '0x0000000000000000000000000000000000000001',
+    '0x0000000000000000000000000000000000000002',
+    '0x0000000000000000000000000000000000000003',
+  ] as const;
+  const pqOwner = '0xffffffffffffffffffffffffffffffffffffff01' as const;
+  const all = [
+    ...owners.map((signer, i) => ({ signer, kind: 'ecdsa' as const, data: ecdsa(String(i + 1).repeat(2)) })),
+    { signer: pqOwner, kind: 'contract' as const, data: `0x${'cd'.repeat(10)}` as Hex },
+  ];
+  // Everything packed: the Safe would check the three ECDSA entries and never reach the PQOwner's.
+  assert.equal(size(packSafeSignatures(all)), 65 * 4 + 32 + 10);
+  const packed = packSafeSignatures(all, { threshold: 3, required: pqOwner });
+  assert.equal(size(packed), 65 * 3 + 32 + 10);
+  assert.equal(slice(packed, 0, 65), ecdsa('11'));
+  assert.equal(slice(packed, 65, 130), ecdsa('22'));
+  assert.equal(hexToBigInt(slice(packed, 130, 162)), hexToBigInt(pqOwner));
+  assert.equal(size(packSafeSignatures(all, { threshold: 2 })), 65 * 2, 'the two lowest owners');
+  assert.throws(() => packSafeSignatures(all.slice(0, 3), { threshold: 3, required: pqOwner }), /no signature from the required signer/);
+  assert.throws(() => packSafeSignatures(all, { threshold: 5 }), /cannot meet a threshold of 5/);
+});

@@ -4,7 +4,9 @@ pragma solidity ^0.8.28;
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {Safe} from "@safe-global/safe-contracts/Safe.sol";
 import {Enum} from "@safe-global/safe-contracts/common/Enum.sol";
+import {CompatibilityFallbackHandler} from "@safe-global/safe-contracts/handler/CompatibilityFallbackHandler.sol";
 import {MultiSendCallOnly} from "@safe-global/safe-contracts/libraries/MultiSendCallOnly.sol";
+import {SafeProxy} from "@safe-global/safe-contracts/proxies/SafeProxy.sol";
 import {EscapeHatchModule} from "../src/EscapeHatchModule.sol";
 import {PocketModule} from "../src/PocketModule.sol";
 import {ISafeTransactionGuard, PQGuard} from "../src/PQGuard.sol";
@@ -234,6 +236,102 @@ contract PQGuardTest is SafeTestBase {
         bytes32 txHash = _txHash(bare, bob, 0.5 ether, "");
         _requiresPq(address(pqOwner));
         _exec(bare, bob, 0.5 ether, "", _sigs(txHash, 3, false));
+    }
+
+    /// @dev The treasury as Safe{Wallet} creates it: with CompatibilityFallbackHandler, which answers ERC-1271
+    ///      checks made in the vault's name.
+    function _treasuryWithHandler(address guard_, address handler) internal returns (Safe) {
+        bytes memory setupData = abi.encodeCall(
+            VaultSetup.setup, (pockets, hatch, address(pqOwner), ESCAPE_DELAY, new address[](0), guard_)
+        );
+        bytes memory initializer = abi.encodeCall(
+            Safe.setup, (_owners(), 3, address(vaultSetup), setupData, handler, address(0), 0, payable(address(0)))
+        );
+        SafeProxy proxy = factory.createProxyWithNonce(address(singleton), initializer, uint256(keccak256(setupData)));
+        return Safe(payable(address(proxy)));
+    }
+
+    function test_aFallbackHandlerWouldSignForTheVaultSoTheGuardRefusesIt() public {
+        CompatibilityFallbackHandler handler = new CompatibilityFallbackHandler();
+        // VaultSetup refuses the combination outright.
+        vm.expectRevert();
+        this.createTreasuryWithHandler(address(guard), address(handler));
+
+        // A Safe that has a handler: three ECDSA keys sign a message in the vault's name, say a token
+        // authorization, and the handler accepts it without the PQ key.
+        Safe retrofitted = _treasuryWithHandler(address(0), address(handler));
+        bytes32 digest = keccak256("transferWithAuthorization(vault, attacker, everything)");
+        bytes32 messageHash = handler.getMessageHashForSafe(retrofitted, abi.encode(digest));
+        bytes memory ecdsaOnly = _sigs(messageHash, 3, false);
+        assertEq(
+            CompatibilityFallbackHandler(address(retrofitted)).isValidSignature(digest, ecdsaOnly),
+            bytes4(0x1626ba7e),
+            "the handler answers for the vault"
+        );
+
+        // Installing the guard does not stop the handler by itself, so the guard refuses to run beside it: the
+        // next Safe transaction must remove the handler.
+        bytes memory install = abi.encodeWithSignature("setGuard(address)", address(guard));
+        assertTrue(
+            _exec(
+                retrofitted,
+                address(retrofitted),
+                0,
+                install,
+                _sigs(_txHash(retrofitted, address(retrofitted), 0, install), 3, false)
+            )
+        );
+        vm.deal(address(retrofitted), 1 ether);
+        bytes memory transfer = _sigs(_txHash(retrofitted, bob, 1 ether, ""), 2, true);
+        vm.expectRevert(abi.encodeWithSelector(PQGuard.FallbackHandlerSet.selector, address(handler)));
+        _exec(retrofitted, bob, 1 ether, "", transfer);
+        bytes memory removal = abi.encodeWithSignature("setFallbackHandler(address)", address(0));
+        assertTrue(
+            _exec(
+                retrofitted,
+                address(retrofitted),
+                0,
+                removal,
+                _sigs(_txHash(retrofitted, address(retrofitted), 0, removal), 2, true)
+            )
+        );
+        vm.expectRevert();
+        this.isValidSignatureOf(retrofitted, digest, ecdsaOnly);
+    }
+
+    function createTreasuryWithHandler(address guard_, address handler) external returns (Safe) {
+        return _treasuryWithHandler(guard_, handler);
+    }
+
+    function isValidSignatureOf(Safe s, bytes32 hash, bytes memory signatures) external view returns (bytes4) {
+        return CompatibilityFallbackHandler(address(s)).isValidSignature(hash, signatures);
+    }
+
+    function test_vaultSetupRefusesAGuardForAnotherEscapeHatch() public {
+        PQGuard foreign = new PQGuard(address(new EscapeHatchModule()));
+        // Bound to another escape hatch, the guard would find no PQOwner and let everything through.
+        vm.expectRevert();
+        this.createTreasury(address(foreign));
+        assertEq(address(_treasury(address(guard))) != address(0), true);
+    }
+
+    function createTreasury(address guard_) external returns (Safe) {
+        return _treasury(guard_);
+    }
+
+    function test_thePqOwnerMustBeAContractThatCanSign() public {
+        assertTrue(guard.canSign(address(pqOwner)));
+        assertFalse(guard.canSign(signers[0]), "an account without code");
+        address delegated = makeAddr("delegated");
+        vm.etch(delegated, abi.encodePacked(hex"ef0100", address(pqOwner)));
+        assertFalse(guard.canSign(delegated), "an EIP-7702 delegation: its ECDSA key decides");
+
+        // A guarded transaction cannot point the escape hatch at an ECDSA owner, which would lock the Safe.
+        bytes memory repoint = abi.encodeCall(EscapeHatchModule.configure, (signers[0], ESCAPE_DELAY));
+        bytes memory signatures = _sigs(_txHash(safe, address(hatch), 0, repoint), 2, true);
+        vm.expectRevert(bytes("GS013")); // the escape hatch refuses it, and the Safe reverts the transaction
+        _exec(safe, address(hatch), 0, repoint, signatures);
+        assertEq(guard.pqOwnerOf(address(safe)), address(pqOwner));
     }
 
     function test_constructorWantsAnEscapeHatchContract() public {

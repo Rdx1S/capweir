@@ -21,4 +21,6 @@ interface ISafe {
     function isOwner(address owner) external view returns (bool);
 
     function getThreshold() external view returns (uint256);
+
+    function getStorageAt(uint256 offset, uint256 length) external view returns (bytes memory);
 }

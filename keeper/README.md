@@ -49,7 +49,7 @@ node that lags behind blocks already processed, the pass waits instead of compar
 |---|---|---|
 | `rpcUrl`, `chainId` | required | The chain. The keeper refuses an RPC that serves another chain. |
 | `pocketModule`, `escapeHatch` | required | The module deployments the vaults use. |
-| `pqGuard` | none | The PQGuard deployment, for vaults with several ECDSA owners: a guard at this address is Capweir's own, not reported as a stranger's. |
+| `pqGuard` | none | The PQGuard deployment, for vaults with several ECDSA owners: a guard at this address is Capweir's own, not reported as a stranger's. The keeper checks at startup that it reads the configured escape hatch. |
 | `safes` | required | `{ address, label, pockets, fromBlock }` per vault. A pocket is `"label"` (its id is `keccak256(label)`, as in the demo), a 32-byte id, or `{ id or label, minRefill }`. |
 | `refill.minRefill` | `"25%"` | Smallest refill worth a transaction: a share of the cap (`"25%"`) or token units (`"0.5"`). |
 | `refill.enabled` | `true` | Set to `false` to watch without refilling. |
@@ -72,7 +72,7 @@ warnings and critical alerts and keeps routine refills on the console.
 | Severity | Alerts |
 |---|---|
 | critical | escape hatch started (`Initiated`), a migration found pending, reminders before it can run, `Executed`; owners added or removed, threshold changed, an unknown module enabled, a transaction or module guard or the fallback handler changed (the handler answers signature checks made in the vault's name); the escape hatch cannot run (module disabled, not configured, PQOwner no longer an owner); a vault that cannot be read; the keeper failing three passes in a row |
-| warn | owners besides the PQOwner who can meet the threshold on their own while PQGuard is not installed (`ecdsa-quorum`: a quantum attacker who derives their keys controls the vault), PQGuard installed; freezes and unfreezes of the vault or a pocket, a freeze nonce bumped without a freeze (pre-signed brakes stop working), pockets created or changed, guardians added or removed, escape hatch reconfigured or cancelled, Capweir modules enabled or disabled; on a first look, other modules or guards; a vault holding less than one window of its pockets' caps, a failing refill, a pocket whose token cannot be read, PocketModule disabled, a configured pocket missing on chain, the keeper's gas running low |
+| warn | owners besides the PQOwner who can meet the threshold on their own while PQGuard is not installed, or while a fallback handler or another module acts around it (`ecdsa-quorum`: a quantum attacker who derives their keys controls the vault), PQGuard installed; on a first look, a fallback handler (it signs for the vault with any threshold of owners); freezes and unfreezes of the vault or a pocket, a freeze nonce bumped without a freeze (pre-signed brakes stop working), pockets created or changed, guardians added or removed, escape hatch reconfigured or cancelled, Capweir modules enabled or disabled; on a first look, other modules or guards; a vault holding less than one window of its pockets' caps, a failing refill, a pocket whose token cannot be read, PocketModule disabled, a configured pocket missing on chain, the keeper's gas running low |
 | info | refills, pocket removals, problems that cleared, the first look's summary |
 
 Problems are reported once when they start and once when they clear, never on every pass, and a problem about a

@@ -34,18 +34,30 @@ interface IEscapeHatchConfigs {
 ///         every Safe transaction must count the PQOwner's signature among the `threshold` signatures the Safe
 ///         checks. The tested hybrid setup (one ECDSA owner and the PQOwner, threshold 2) does not need it.
 /// @dev The vault's PQOwner is the one its EscapeHatchModule names: one place to change when the key is rotated.
-///      After every Safe transaction the guard checks that this PQOwner is still an owner, so a transaction that
-///      swaps it must point the escape hatch at the new one in the same batch. Module transactions (refills, the
-///      escape hatch) are not guarded, but enabling a module is a Safe transaction. Until the escape hatch names a
-///      PQOwner the guard lets transactions through: a Safe that installs it too early is not locked out.
+///      After every Safe transaction the guard checks that this PQOwner is still an owner and can still sign (a
+///      contract, not an account whose key could be derived), so a transaction that swaps it must point the escape
+///      hatch at the new one in the same batch. It also checks that the Safe has no fallback handler: Safe's
+///      handlers answer ERC-1271 checks made in the vault's name (permits, token authorizations, orders) with any
+///      `threshold` owners, without asking the guard. Module transactions (refills, the escape hatch) are not
+///      guarded either, but enabling a module is a Safe transaction. Until the escape hatch names a PQOwner the
+///      guard lets transactions through: a Safe that installs it too early is not locked out.
 ///      A single deployment serves every Safe that uses the same EscapeHatchModule.
 contract PQGuard is ISafeTransactionGuard, IERC165 {
+    /// @dev keccak256("fallback_manager.handler.address"), Safe's storage slot for its fallback handler.
+    bytes32 internal constant FALLBACK_HANDLER_SLOT =
+        0x6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5;
+
     IEscapeHatchConfigs public immutable escapeHatch;
 
     /// @notice The Safe transaction does not count the PQOwner's signature among its `threshold` signatures.
     error PQSignatureRequired(address pqOwner);
     /// @notice The transaction removed the PQOwner that the escape hatch names.
     error PQOwnerRemoved(address pqOwner);
+    /// @notice The escape hatch names a PQOwner that cannot give a contract signature, or could give one with a
+    ///         derivable key: an account without code, or one with an EIP-7702 delegation.
+    error PQOwnerCannotSign(address pqOwner);
+    /// @notice The Safe has a fallback handler, which would sign for the vault without the PQOwner.
+    error FallbackHandlerSet(address handler);
     error InvalidEscapeHatch();
 
     constructor(address escapeHatch_) {
@@ -95,7 +107,30 @@ contract PQGuard is ISafeTransactionGuard, IERC165 {
 
     function checkAfterExecution(bytes32, bool) external view override {
         address pqOwner = pqOwnerOf(msg.sender);
-        if (pqOwner != address(0) && !ISafe(msg.sender).isOwner(pqOwner)) revert PQOwnerRemoved(pqOwner);
+        if (pqOwner == address(0)) return;
+        if (!ISafe(msg.sender).isOwner(pqOwner)) revert PQOwnerRemoved(pqOwner);
+        if (!canSign(pqOwner)) revert PQOwnerCannotSign(pqOwner);
+        address handler = fallbackHandlerOf(msg.sender);
+        if (handler != address(0)) revert FallbackHandlerSet(handler);
+    }
+
+    /// @notice Whether `owner` can be the PQOwner: it has code, and that code is not an EIP-7702 delegation
+    ///         (0xef0100 || address), which an ECDSA key, derivable by a quantum attacker, controls.
+    function canSign(address owner) public view returns (bool) {
+        uint256 size;
+        uint256 prefix;
+        assembly ("memory-safe") {
+            size := extcodesize(owner)
+            let scratch := mload(0x40)
+            extcodecopy(owner, scratch, 0, 3)
+            prefix := shr(232, mload(scratch))
+        }
+        return size > 0 && prefix != 0xef0100;
+    }
+
+    /// @notice The Safe's fallback handler, read from its storage.
+    function fallbackHandlerOf(address safe) public view returns (address) {
+        return address(uint160(uint256(bytes32(ISafe(safe).getStorageAt(uint256(FALLBACK_HANDLER_SLOT), 1)))));
     }
 
     function supportsInterface(bytes4 interfaceId) external pure override returns (bool) {

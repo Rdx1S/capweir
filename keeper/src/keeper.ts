@@ -34,6 +34,7 @@ import {
   escapeHatchAbi,
   isContractError,
   pocketModuleAbi,
+  pqGuardAbi,
   revertReason,
   safeAbi,
 } from './abi.ts';
@@ -325,6 +326,7 @@ export class Keeper {
     const contracts: [string, Address][] = [
       ['config.pocketModule', this.config.pocketModule],
       ['config.escapeHatch', this.config.escapeHatch],
+      ...(this.config.pqGuard ? [['config.pqGuard', this.config.pqGuard] as [string, Address]] : []),
       ...this.config.safes.map((s, i): [string, Address] => [`config.safes[${i}]`, s.address]),
     ];
     await Promise.all(
@@ -333,6 +335,21 @@ export class Keeper {
         if (code === undefined || code === '0x') throw new Error(`${name}: ${address} has no code on chain ${chainId}`);
       }),
     );
+    if (this.config.pqGuard) {
+      // A guard bound to another escape hatch finds no PQOwner and lets every transaction through.
+      const hatch = await client
+        .readContract({ address: this.config.pqGuard, abi: pqGuardAbi, functionName: 'escapeHatch' })
+        .catch((err: unknown) => {
+          if (isContractError(err)) return undefined;
+          throw err;
+        });
+      if (hatch === undefined || !sameAddress(hatch, this.config.escapeHatch)) {
+        throw new Error(
+          `config.pqGuard: ${this.config.pqGuard} is not a PQGuard for the escape hatch ${this.config.escapeHatch}` +
+            (hatch ? ` (it reads ${hatch})` : ''),
+        );
+      }
+    }
     await Promise.all(
       this.config.safes.map(async (s, i) => {
         try {
@@ -1251,6 +1268,13 @@ export class Keeper {
     if (view.moduleGuard !== zeroAddress) {
       emit('warn', 'module-guard', `${S}: module guard ${short(view.moduleGuard)} is set: it can block refills and the escape hatch.`);
     }
+    if (view.fallbackHandler !== zeroAddress) {
+      emit(
+        'warn',
+        'fallback-handler',
+        `${S}: fallback handler ${short(view.fallbackHandler)} is set: it answers signature checks made in the vault's name (permits, token authorizations, orders), and Safe's handlers accept any threshold of owners for them, without the post-quantum key.`,
+      );
+    }
 
     const pockets: string[] = [];
     for (const p of view.pockets) {
@@ -1369,16 +1393,22 @@ export class Keeper {
     };
 
     // Owners other than the PQOwner who can meet the threshold on their own: a quantum attacker who derives their
-    // ECDSA keys controls the vault, unless PQGuard makes the post-quantum signature mandatory.
+    // ECDSA keys controls the vault, unless PQGuard makes the post-quantum signature mandatory, and nothing acts
+    // around the guard: a fallback handler signs for the vault (ERC-1271) and modules move funds without it.
     const pqOwner = view.hatch.pqOwner;
     const classical = view.owners.filter((o) => !sameAddress(o, pqOwner)).length;
+    const around = [
+      ...(this.#pqGuard(view.guard) ? [] : ['PQGuard is not installed']),
+      ...(view.fallbackHandler !== zeroAddress ? [`the fallback handler ${short(view.fallbackHandler)} signs for the vault`] : []),
+      ...view.modules.filter((m) => !this.#ours(m)).map((m) => `module ${short(m)} acts without the guard`),
+    ];
     condition(
       `ecdsa-quorum:${safe.address}`,
-      pqOwner !== zeroAddress && classical >= view.threshold && !this.#pqGuard(view.guard),
+      pqOwner !== zeroAddress && classical >= view.threshold && around.length > 0,
       () => ({
         severity: 'warn',
         kind: 'ecdsa-quorum',
-        message: `${S}: ${classical} owner${classical === 1 ? '' : 's'} besides the PQOwner can meet the threshold of ${view.threshold} without the post-quantum key, so a quantum attacker who derives ${classical === 1 ? 'that key' : 'those keys'} controls the vault. Install PQGuard (and name it as pqGuard in this config), or change the owners or the threshold.`,
+        message: `${S}: ${classical} owner${classical === 1 ? '' : 's'} other than the PQOwner can meet the threshold of ${view.threshold} without the post-quantum key (${around.join('; ')}), so a quantum attacker who derives their keys controls the vault. Install PQGuard (and name it as pqGuard in this config) and remove what acts around it, or change the owners or the threshold.`,
       }),
       () => `${S}: the post-quantum signature is mandatory again.`,
     );

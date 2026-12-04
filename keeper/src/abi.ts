@@ -69,6 +69,9 @@ export const safeAbi = parseAbi([
 /** Tokens such as MKR return their symbol as bytes32. */
 export const bytes32SymbolAbi = parseAbi(['function symbol() view returns (bytes32)']);
 
+/** PQGuard: the escape hatch it reads the PQOwner from. */
+export const pqGuardAbi = parseAbi(['function escapeHatch() view returns (address)']);
+
 /**
  * Safe events that change who or what controls a vault. Safe 1.4 indexes the address and Safe 1.3 does not; the
  * topic is the same, so the keeper decodes them by hand and handles both.

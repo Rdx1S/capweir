@@ -50,7 +50,7 @@ contract EscapeHatchModule is EIP712 {
 
     /// @notice Sets the post-quantum owner and the delay. msg.sender is the Safe. Clears a pending migration.
     function configure(address pqOwner, uint32 delay) external {
-        if (delay < MIN_DELAY || pqOwner == address(0) || !ISafe(msg.sender).isOwner(pqOwner)) revert InvalidConfig();
+        if (delay < MIN_DELAY || !_isContract(pqOwner) || !ISafe(msg.sender).isOwner(pqOwner)) revert InvalidConfig();
         Config storage c = configs[msg.sender];
         c.pqOwner = pqOwner;
         c.delay = delay;
@@ -114,6 +114,20 @@ contract EscapeHatchModule is EIP712 {
                 );
             if (!ok) revert ExecutionFailed();
         }
+    }
+
+    /// @dev The PQOwner signs through ERC-1271, so it must be a contract; an EIP-7702 delegation (0xef0100 || address)
+    ///      does not count, since an ECDSA key controls it.
+    function _isContract(address account) private view returns (bool) {
+        uint256 size;
+        uint256 prefix;
+        assembly ("memory-safe") {
+            size := extcodesize(account)
+            let scratch := mload(0x40)
+            extcodecopy(account, scratch, 0, 3)
+            prefix := shr(232, mload(scratch))
+        }
+        return size > 0 && prefix != 0xef0100;
     }
 
     function initiateDigest(address safe, uint256 deadline) public view returns (bytes32) {

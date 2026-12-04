@@ -58,6 +58,16 @@ ERC-1271. The PQOwner is the one the vault's EscapeHatchModule names, so rotatin
 each Safe transaction the guard checks that this PQOwner is still an owner, and a rotation must swap the owner and
 repoint the escape hatch in the same batch. Removing the guard is a Safe transaction, so it needs the PQ key too.
 
+Two paths never reach a transaction guard. Safe's fallback handlers answer ERC-1271 checks made in the vault's name
+(permits, token authorizations such as USDC's transferWithAuthorization, Permit2, orders) with any `threshold`
+owners; and modules move funds with no owner signature at all. So after each Safe transaction the guard also
+requires the vault to have no fallback handler, and a PQOwner that can sign: a contract, not an account with an
+EIP-7702 delegation, which an ECDSA key controls. VaultSetup refuses a guard bound to another escape hatch, a
+fallback handler next to the guard, and such a PQOwner. A Safe that installs the guard later must remove its handler
+in the same transaction, since the handler keeps signing until then. Modules besides PocketModule and
+EscapeHatchModule bypass the guard; enabling one is a Safe transaction, so a new vault cannot gain one without the
+PQ key, and the keeper keeps warning about any it finds.
+
 ### PocketModule
 
 A pocket is `(agent, token, cap, period)`. `refill` is permissionless and moves
@@ -129,7 +139,14 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   Safe transaction must count the PQOwner's signature. Module transactions are not guarded, by design: refills move
   at most a window's cap and the escape hatch needs the PQ key. Until the escape hatch names a PQOwner the guard
   lets transactions through rather than lock the Safe, and the keeper warns while ECDSA owners can meet the
-  threshold on their own.
+  threshold on their own, or while a fallback handler or another module acts around the guard.
+- **One PQ key for liveness.** With PQGuard every Safe transaction needs the PQ key, and so does the escape hatch.
+  Losing the key, or a verifier that stops working, leaves the vault with what is already in its pockets; keep the
+  PQ key backed up as carefully as the funds. The guard accepts only the escape hatch's PQOwner, not a backup one.
+- **Signatures beyond the threshold.** The Safe checks the first `threshold` signatures in owner order, so tooling
+  that sends every confirmation it has can leave the PQOwner's out of them. Pack exactly `threshold` with the
+  PQOwner in (`packSafeSignatures(sigs, { threshold, required: pqOwner })` in the SDK). PQGuard is tested on Safe
+  1.4.1; 1.5.0 has the same guard interface.
 - **Window bursts.** Windows roll from the first refill after expiry, so up to `2 × cap` can leave in a short time
   around a window boundary: what the pocket already holds plus the next window's top-up. This is not a double
   spend, and a token bucket alone would not remove it (a full pocket plus a full bucket is still `2 × cap`). What

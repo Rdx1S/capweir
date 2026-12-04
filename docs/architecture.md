@@ -150,8 +150,8 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   PQ key backed up as carefully as the funds. The guard accepts only the escape hatch's PQOwner, not a backup one.
 - **Signatures beyond the threshold.** The Safe checks the first `threshold` signatures in owner order, so tooling
   that sends every confirmation it has can leave the PQOwner's out of them. Pack exactly `threshold` with the
-  PQOwner in (`packSafeSignatures(sigs, { threshold, required: pqOwner })` in the SDK). PQGuard is tested on Safe
-  1.4.1; 1.5.0 has the same guard interface.
+  PQOwner in (`packSafeSignatures(sigs, { threshold, required: pqOwner })` in the SDK). PQGuard, like the rest of
+  the contracts, is tested on Safe 1.4.1 and 1.5.0.
 - **Window bursts.** Windows roll from the first refill after expiry, so up to `2 × cap` can leave in a short time
   around a window boundary: what the pocket already holds plus the next window's top-up. This is not a double
   spend, and a token bucket alone would not remove it (a full pocket plus a full bucket is still `2 × cap`). What

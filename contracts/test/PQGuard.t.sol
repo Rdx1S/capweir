@@ -2,8 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
-import {Safe} from "@safe-global/safe-contracts/Safe.sol";
-import {Enum} from "@safe-global/safe-contracts/common/Enum.sol";
+import {Enum, Safe} from "@safe-global/safe-contracts/Safe.sol";
 import {CompatibilityFallbackHandler} from "@safe-global/safe-contracts/handler/CompatibilityFallbackHandler.sol";
 import {MultiSendCallOnly} from "@safe-global/safe-contracts/libraries/MultiSendCallOnly.sol";
 import {SafeProxy} from "@safe-global/safe-contracts/proxies/SafeProxy.sol";
@@ -329,7 +328,7 @@ contract PQGuardTest is SafeTestBase {
         // A guarded transaction cannot point the escape hatch at an ECDSA owner, which would lock the Safe.
         bytes memory repoint = abi.encodeCall(EscapeHatchModule.configure, (signers[0], ESCAPE_DELAY));
         bytes memory signatures = _sigs(_txHash(safe, address(hatch), 0, repoint), 2, true);
-        vm.expectRevert(bytes("GS013")); // the escape hatch refuses it, and the Safe reverts the transaction
+        _expectCallRevert(abi.encodeWithSelector(EscapeHatchModule.InvalidConfig.selector)); // the hatch refuses it
         _exec(safe, address(hatch), 0, repoint, signatures);
         assertEq(guard.pqOwnerOf(address(safe)), address(pqOwner));
     }

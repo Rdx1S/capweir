@@ -10,8 +10,8 @@ cannot break.
 
 ## What it does
 
-Capweir turns an unmodified [Safe](https://github.com/safe-global/safe-smart-account) (v1.4.1 tested) into an
-agent treasury:
+Capweir turns an unmodified [Safe](https://github.com/safe-global/safe-smart-account) (v1.4.1 and v1.5.0 tested)
+into an agent treasury:
 
 | Piece | What it gives you |
 |---|---|
@@ -118,6 +118,7 @@ git clone --recursive <repo-url> capweir && cd capweir
 (cd sdk && npm install && npm test)   # ~1 min: makes a compact key, signs in Node and, if installed, Chrome
 (cd tools/slh-dsa && cargo build --release)   # optional: the compact-set Safe test, skipped without it
 (cd contracts && forge test)   # signs with real SLH-DSA keys through the SDK and the Rust signer (ffi)
+(cd contracts && scripts/test-safe-1.5.0.sh)   # the same suite on Safe v1.5.0 instead of the pinned v1.4.1
 (cd keeper && npm install && npm test)   # the keeper against the real contracts on anvil
 ```
 
@@ -137,8 +138,10 @@ git clone --recursive <repo-url> capweir && cd capweir
 - The SDK's WebAssembly signer reproduces the native vectors byte for byte, in Node's worker threads and in
   Chrome's Web Workers, and generates the same keys and tree caches.
 - Fuzzing: flipping any single bit of a signature must make it invalid.
-- End-to-end: real Safe v1.4.1 transactions signed by an ECDSA key and an SLH-DSA key; the SDK's encodings are
-  cross-checked against Solidity through `vm.ffi`.
+- End-to-end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0; the
+  SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the
+  two versions: v1.5.0 calls the PQOwner's `isValidSignature(bytes32,bytes)` where v1.4.1 calls the legacy form,
+  and passes a failed call's revert reason on where v1.4.1 says GS013.
 
 ## Roadmap
 

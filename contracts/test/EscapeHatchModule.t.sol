@@ -87,15 +87,16 @@ contract EscapeHatchModuleTest is HybridVaultBase {
     }
 
     function test_configureRequiresAnOwnerAndMinimumDelay() public {
-        // The inner call fails, so Safe reverts with GS013 (safeTxGas = 0 and gasPrice = 0).
+        // The inner call fails, so the Safe transaction reverts (safeTxGas = 0 and gasPrice = 0).
+        bytes memory invalidConfig = abi.encodeWithSelector(EscapeHatchModule.InvalidConfig.selector);
         bytes memory notOwner = abi.encodeCall(EscapeHatchModule.configure, (makeAddr("not-owner"), ESCAPE_DELAY));
         bytes memory signatures = _hybridSignatures(address(hatch), 0, notOwner);
-        vm.expectRevert(bytes("GS013"));
+        _expectCallRevert(invalidConfig);
         _exec(safe, address(hatch), 0, notOwner, signatures);
 
         bytes memory shortDelay = abi.encodeCall(EscapeHatchModule.configure, (address(pqOwner), 1 hours));
         signatures = _hybridSignatures(address(hatch), 0, shortDelay);
-        vm.expectRevert(bytes("GS013"));
+        _expectCallRevert(invalidConfig);
         _exec(safe, address(hatch), 0, shortDelay, signatures);
     }
 

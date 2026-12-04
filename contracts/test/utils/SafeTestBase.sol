@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.28;
 
-import {Safe} from "@safe-global/safe-contracts/Safe.sol";
-import {Enum} from "@safe-global/safe-contracts/common/Enum.sol";
+// Enum through Safe.sol: it moved from common/ (v1.4.1) to libraries/ (v1.5.0).
+import {Enum, Safe} from "@safe-global/safe-contracts/Safe.sol";
 import {SafeProxy} from "@safe-global/safe-contracts/proxies/SafeProxy.sol";
 import {SafeProxyFactory} from "@safe-global/safe-contracts/proxies/SafeProxyFactory.sol";
 import {PQTestBase} from "./PQTestBase.sol";
 
-/// @notice Deploys real Safe v1.4.1 contracts and signs Safe transactions with ECDSA and SLH-DSA owners.
+/// @notice Deploys real Safe contracts and signs Safe transactions with ECDSA and SLH-DSA owners. The suite runs on
+/// Safe v1.4.1, the pinned submodule, and on v1.5.0 through scripts/test-safe-1.5.0.sh.
 abstract contract SafeTestBase is PQTestBase {
     struct OwnerSig {
         address signer;
@@ -47,6 +48,13 @@ abstract contract SafeTestBase is PQTestBase {
         return safe.execTransaction(
             to, value, data, Enum.Operation.Call, 0, 0, 0, address(0), payable(address(0)), signatures
         );
+    }
+
+    /// @dev Expects the next Safe transaction to revert because its call fails (safeTxGas and gasPrice are 0): Safe
+    /// v1.4.1 reverts with GS013, v1.5.0 with the call's own revert data.
+    function _expectCallRevert(bytes memory reason) internal {
+        if (keccak256(bytes(singleton.VERSION())) == keccak256("1.4.1")) vm.expectRevert(bytes("GS013"));
+        else vm.expectRevert(reason);
     }
 
     function _ecdsa(uint256 key, bytes32 hash) internal pure returns (bytes memory) {

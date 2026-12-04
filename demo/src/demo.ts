@@ -25,8 +25,10 @@ import {
   USDC,
   VAULT_FUNDING,
 } from './config.ts';
+import type { Keeper } from '../../keeper/src/index.ts';
 import { type Deployment, ensureDeployment } from './deploy.ts';
 import { type DemoKeys, loadKeys } from './env.ts';
+import { startKeeper } from './keeper.ts';
 import { bold, dim, fail, info, ok, sleep, step, usd, warn } from './log.ts';
 import { execHybrid, freezeWithPQ, isFrozen, refill, windowStart } from './vault.ts';
 import { createAgent, createFacilitatorClient, startMarketDataServer } from './x402.ts';
@@ -93,20 +95,22 @@ async function main(): Promise<void> {
   const merchantBefore = await usdcBalance(keys.merchant);
   try {
     step(4, 'Window 1: the keeper tops up the pocket; the agent buys data until the budget runs out');
-    await keeperRefill(deployment, keys);
+    const keeper = await startKeeper(deployment, keys);
+    await keeperTick(keeper, 'no refill due');
     await shop(agent, endpoint, 4);
-    await keeperRefill(deployment, keys);
+    await keeperTick(keeper, "nothing due: this window's budget is used up");
 
     step(5, `Window 2: the budget resets after ${POCKET_PERIOD}s`);
     await waitForNextWindow(deployment);
-    await keeperRefill(deployment, keys);
+    await keeperTick(keeper, 'no refill due');
     await shop(agent, endpoint, 1);
 
     step(6, 'Something looks wrong: the owner pulls the brake with the post-quantum key alone');
-    const freeze = await freezeWithPQ(deployment, keys);
-    ok(`freezeBySig relayed by any account; the SLH-DSA signature is verified on-chain`);
+    const freeze = await freezeWithPQ(deployment, keys, keeper);
+    ok('the keeper relayed freezeBySig after simulating it; the SLH-DSA signature is verified on-chain');
     info(`${freeze.gasUsed.toLocaleString()} gas · ${txLink(freeze.hash)}`);
-    await keeperRefill(deployment, keys);
+    await keeperTick(keeper, 'no refill while the vault is frozen');
+    await directRefill(deployment, keys);
     info(`the agent can still spend what is already in its pocket (${usd(await usdcBalance(agent.address))}), no more:`);
     await shop(agent, endpoint, 3);
   } finally {
@@ -147,12 +151,19 @@ async function fundVault(deployment: Deployment, keys: DemoKeys): Promise<void> 
   info(`vault balance: ${usd(await usdcBalance(deployment.safe))} USDC`);
 }
 
-async function keeperRefill(deployment: Deployment, keys: DemoKeys): Promise<void> {
+/** One pass of the keeper: its alerts print as they come, its refills here. */
+async function keeperTick(keeper: Keeper, idle: string): Promise<void> {
   if (MODE === 'local') await mineOnFork();
+  const report = await keeper.tick();
+  for (const refilled of report.refills) ok(`keeper refill: +${usd(refilled.amount)} to the pocket · ${txLink(refilled.tx)}`);
+  if (report.refills.length === 0) info(`keeper: ${idle}`);
+}
+
+/** Anyone may call refill; once the vault is frozen, the chain itself refuses it. */
+async function directRefill(deployment: Deployment, keys: DemoKeys): Promise<void> {
   const result = await refill(deployment, keys);
-  if (result.status === 'reverted') fail(`keeper refill reverted with ${result.reason}`);
-  else if (result.amount === 0n) info('keeper refill: nothing due, this window budget is used up');
-  else ok(`keeper refill: +${usd(result.amount)} to the pocket · ${txLink(result.receipt.hash)}`);
+  if (result.status === 'reverted') fail(`a direct refill by any account reverts on-chain with ${result.reason}`);
+  else warn(`a direct refill went through: +${usd(result.amount)}`);
 }
 
 async function shop(agent: Agent, endpoint: string, attempts: number): Promise<void> {

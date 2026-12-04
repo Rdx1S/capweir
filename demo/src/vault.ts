@@ -1,5 +1,6 @@
 import { type Address, type Hex, BaseError, ContractFunctionRevertedError, size, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import type { Keeper } from '../../keeper/src/index.ts';
 import { generatePQKeyPair, packSafeSignatures, signForPQOwner } from '../../sdk/src/index.ts';
 import { abis } from './artifacts.ts';
 import { publicClient, walletFor } from './chain.ts';
@@ -61,8 +62,11 @@ export async function execHybrid(
   return { hash, gasUsed: receipt.gasUsed, pqSignatureBytes: size(pq), pqSignMs };
 }
 
-/** Freezes every pocket of the vault with the post-quantum key alone; any account can relay the signature. */
-export async function freezeWithPQ(deployment: Deployment, keys: DemoKeys): Promise<HybridReceipt> {
+/**
+ * Freezes every pocket of the vault with the post-quantum key alone. Any account could relay the signature; here
+ * the keeper does, after simulating it.
+ */
+export async function freezeWithPQ(deployment: Deployment, keys: DemoKeys, keeper: Keeper): Promise<HybridReceipt> {
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
   const digest = (await publicClient.readContract({
     address: deployment.pocketModule,
@@ -77,18 +81,11 @@ export async function freezeWithPQ(deployment: Deployment, keys: DemoKeys): Prom
     hash: digest,
   });
   const pqSignMs = performance.now() - started;
-  const relayer = walletFor(keys.relayer);
-  const hash = await relayer.writeContract({
-    address: deployment.pocketModule,
-    abi: abis.pockets,
-    functionName: 'freezeBySig',
-    args: [deployment.safe, deployment.pqOwner, deadline, pq],
-    chain: relayer.chain,
-    account: relayer.account,
-  });
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== 'success') throw new Error(`freezeBySig reverted: ${hash}`);
-  return { hash, gasUsed: receipt.gasUsed, pqSignatureBytes: size(pq), pqSignMs };
+  const result = await keeper.relayFreeze({ safe: deployment.safe, guardian: deployment.pqOwner, deadline, signature: pq });
+  if (result.status !== 'sent') {
+    throw new Error(`the keeper did not relay the freeze: ${result.status === 'rejected' ? result.reason : result.status}`);
+  }
+  return { hash: result.tx, gasUsed: result.gasUsed, pqSignatureBytes: size(pq), pqSignMs };
 }
 
 export async function refillable(deployment: Deployment): Promise<bigint> {

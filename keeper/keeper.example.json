@@ -1,0 +1,18 @@
+{
+  "rpcUrl": "${KEEPER_RPC_URL}",
+  "chainId": 84532,
+  "pocketModule": "REPLACE with the PocketModule address",
+  "escapeHatch": "REPLACE with the EscapeHatchModule address",
+  "explorer": "https://sepolia.basescan.org",
+  "safes": [
+    {
+      "address": "REPLACE with the vault (Safe) address",
+      "label": "treasury",
+      "pockets": [{ "label": "research-agent", "minRefill": "25%" }]
+    }
+  ],
+  "alerts": {
+    "webhooks": [{ "url": "${SLACK_WEBHOOK_URL}", "format": "slack", "minSeverity": "warn" }]
+  },
+  "http": { "listen": "127.0.0.1:8402" }
+}

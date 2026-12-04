@@ -44,6 +44,7 @@ needs both signatures. Security is the stronger of the two keys against each att
 | Classical thief | both keys | everything (the root is compromised) |
 | Quantum attacker | ECDSA key derived from its public key | nothing on the Safe; can freeze pockets (denial of service only); can drain at most the current pocket balances if agent hot keys are ECDSA |
 | Compromised agent (server breach, prompt injection) | its pocket key | spend the pocket's balance plus `cap` per new window until frozen: up to `2 × cap` at once, then `cap` per period |
+| Compromised keeper | its gas key or its server | stop refills and alerts (liveness only); move nothing beyond what anyone's refill moves |
 
 ### PocketModule
 
@@ -68,9 +69,10 @@ PQOwner), or the pocket's own agent. Unfreezing goes through the Safe only and b
 outstanding freeze signatures.
 
 Relaying: a freeze signature names the Safe, the current freeze nonce and a deadline, so it dies at the next
-unfreeze or at its deadline, and replaying it before then only repeats a freeze. An escape-hatch signature is
-consumed by its initiation (nonce) and also carries a deadline. A relayer should simulate each call (`eth_call`)
-before sending it, so an invalid or replayed signature costs it nothing but an RPC request.
+unfreeze or at its deadline; before then, replaying it only repeats a freeze. An escape-hatch signature is consumed
+by its initiation (nonce) and also carries a deadline. A relayer simulates each call (`eth_call`) before sending it
+and skips a freeze when the vault is already frozen, so invalid, expired or replayed signatures cost it an RPC
+request, not gas. The keeper relays this way.
 
 ### EscapeHatchModule
 
@@ -79,7 +81,20 @@ before sending it, so an invalid or replayed signature costs it nothing but an R
 - `execute`: anyone after the delay; removes every owner except the PQOwner and sets the threshold to 1.
 
 A quantum attacker cannot start or cancel the migration. A classical thief who copied the PQ key can start it;
-the owner sees `Initiated` (monitoring is part of the product), cancels with both keys and rotates the PQ key.
+the keeper alerts on `Initiated` and reminds until the delay ends, and the owner cancels with both keys and rotates
+the PQ key.
+
+### Keeper
+
+An off-chain service (`keeper/`) with a gas key and no authority. It refills pockets once a refill is worth a
+transaction (`minRefill`, 25% of the cap by default) and right after a window resets, which makes short windows
+practical. It turns module and Safe events into alerts, and reads each vault's state at the same block: that
+catches changes whose events were lost (owners, modules, guards, fallback handler, pockets, brakes) and what no
+event shows: a pending migration (reminders until it can run), an escape hatch that can no longer run, a vault that
+cannot fund its pockets, a failing refill. It relays freeze and escape-hatch signatures as described above, and
+re-sends a transaction that is not mined at higher fees, brakes first. Each vault has its own cursor in a state
+file, so a restarted keeper reports what it missed, once. A stopped or compromised keeper only stops refills and
+alerts, so its `/health` endpoint should be watched from elsewhere.
 
 ## Design decisions
 
@@ -104,7 +119,7 @@ the owner sees `Initiated` (monitoring is part of the product), cancels with bot
   around a window boundary: what the pocket already holds plus the next window's top-up. This is not a double
   spend, and a token bucket alone would not remove it (a full pocket plus a full bucket is still `2 × cap`). What
   shrinks it is a shorter period with a proportionally smaller cap: an hourly cap of 1/24 of the daily budget
-  limits the burst to 1/12 of a day's budget. That needs automatic refills, the keeper on the roadmap.
+  limits the burst to 1/12 of a day's budget. The keeper's refills at each window boundary make that practical.
 - **Hot keys are classical.** Agent pocket keys are ordinary keys; the loss is bounded by the pocket, not prevented.
 - **L2 posture.** On an L2 the vault is only as post-quantum as the L2's proof system and admin keys.
 - **Signer ergonomics.** SLH-DSA-SHA2-128s signing takes about a second in JavaScript and signatures are 7.9 KB.

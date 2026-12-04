@@ -14,12 +14,16 @@ node_modules/
 # Secrets
 .env
 .env.*
+!.env.example
 *.key
 
 # Demo
 demo/.env
 demo/deployments/local.json
-!.env.example
+
+# Keeper: the operator's config and state
+keeper/keeper.json
+keeper/keeper-state.json*
 
 # Rust build output
 tools/slh-dsa/target/

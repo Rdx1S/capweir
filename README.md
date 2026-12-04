@@ -20,6 +20,7 @@ agent treasury:
 | **One-key brakes** | Any guardian can freeze every pocket: an ECDSA key directly, or the post-quantum key through a signed message any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full hybrid threshold. |
 | **Escape hatch** (`EscapeHatchModule`) | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. The Safe keeps its address and positions. Cancelling needs both keys. |
 | **One-transaction setup** (`VaultSetup`) | The Safe is born with both modules enabled, the escape hatch armed and the guardians registered. |
+| **Keeper** ([`keeper/`](keeper/README.md)) | Tops pockets up as their windows reset; alerts on freezes, escape-hatch starts, budget, owner and module changes, with reminders until a pending migration can run; relays post-quantum signatures after simulating them. It holds a gas key and no authority over funds. |
 
 The rule behind the authority model: **removing power takes one key, adding power takes both.**
 
@@ -75,6 +76,7 @@ sdk/                        TypeScript SDK (viem + noble-post-quantum)
   scripts/gen-fixtures.ts   known-answer vectors for the 128s verifier (noble)
   scripts/gen-fixtures-128-24.ts  vectors for the compact verifier (Rust signer, checked against noble on 128s)
 tools/slh-dsa/              Rust FIPS 205 signer for both parameter sets, multi-threaded
+keeper/                     refills pockets, alerts on vault events and state, relays signed brakes
 demo/                       x402 demo on Base Sepolia (live) or a local fork
 docs/architecture.md        design, threat model, limitations
 ```
@@ -88,6 +90,7 @@ git clone --recursive <repo-url> capweir && cd capweir
 (cd sdk && npm install && npm test)
 (cd tools/slh-dsa && cargo build --release)   # optional: the compact-set Safe test, skipped without it
 (cd contracts && forge test)   # signs with real SLH-DSA keys through the SDK and the Rust signer (ffi)
+(cd keeper && npm install && npm test)   # the keeper against the real contracts on anvil
 ```
 
 ## How the verifier is checked
@@ -111,7 +114,7 @@ git clone --recursive <repo-url> capweir && cd capweir
    thread); next is spreading the FORS trees over Web Workers, which needs no SharedArrayBuffer, and tracking
    SP 800-230 to its final version (the verifier is done: ~150k gas).
 2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
-3. x402 client helpers and a pocket keeper/monitor (refills, alerts on `Initiated` and `SafeFrozen`).
+3. x402 client helpers. (The pocket keeper and monitor is in [`keeper/`](keeper/README.md).)
 4. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.
 5. Guard for multisigs with several ECDSA owners, so the PQ signature stays mandatory.
 6. EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation).

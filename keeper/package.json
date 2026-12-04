@@ -1,0 +1,27 @@
+{
+  "name": "capweir-keeper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keeper and monitor for Capweir vaults: refills agent pockets, alerts on brakes and the escape hatch, relays post-quantum signatures",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "node src/cli.ts run",
+    "once": "node src/cli.ts once",
+    "status": "node src/cli.ts status",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "viem": "^2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

@@ -7,11 +7,13 @@ A two-minute, end-to-end run on Base Sepolia:
 2. **Budget.** The owner gives the agent a pocket: at most $0.03 per window. The transaction carries a 7,856-byte
    post-quantum signature that the chain verifies.
 3. **Paid API.** `GET /market-data` costs $0.01 in USDC over [x402](https://x402.org) (`@x402/express`).
-4. **Window 1.** A keeper tops up the pocket. The agent, a stock `@x402/fetch` client with no Capweir code, buys
-   data until its pocket is empty; the next payment is refused and no refill is due.
+4. **Window 1.** The keeper ([`keeper/`](../keeper/README.md)) starts watching the vault and tops up the pocket.
+   The agent, a stock `@x402/fetch` client with no Capweir code, buys data until its pocket is empty; the next
+   payment is refused and no refill is due.
 5. **Window 2.** The budget resets; the pocket is topped up again.
-6. **Brake.** The owner freezes the vault with the post-quantum key alone (a signature any account can relay).
-   Refills now revert with `Frozen()`; the agent can spend only what is already in its pocket.
+6. **Brake.** The owner freezes the vault with the post-quantum key alone. The signature needs no transaction
+   from the key: the keeper relays it after simulating it, then reports the freeze. Refills now revert with
+   `Frozen()`; the agent can spend only what is already in its pocket.
 
 The agent's pocket never holds ETH or any key to the vault, and the x402 facilitator pays settlement gas.
 
@@ -21,6 +23,7 @@ A fork of Base Sepolia with the x402 facilitator logic running in-process:
 
 ```sh
 (cd ../contracts && forge build)
+(cd ../keeper && npm install)
 npm install
 npm run init          # writes demo/.env with fresh testnet keys
 npm run fork          # terminal 1: anvil fork of Base Sepolia
@@ -43,7 +46,8 @@ balance against current fees before it sends anything. Then:
 npm run demo:live
 ```
 
-The first live run deploys the contracts and the vault and saves them to `deployments/base-sepolia.json`; later
+Live mode needs the same `forge build` and `npm install` steps as local mode. The first live run deploys the
+contracts and the vault and saves them to `deployments/base-sepolia.json`; later
 runs reuse them. Every step prints a BaseScan link, and x402 payments are settled by the public facilitator at
 `https://x402.org/facilitator`.
 

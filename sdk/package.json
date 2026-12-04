@@ -1,0 +1,27 @@
+{
+  "name": "pq-vault-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SDK: post-quantum root keys, Safe signature packing and agent pocket helpers",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "fixtures": "node scripts/gen-fixtures.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1",
+    "viem": "^2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

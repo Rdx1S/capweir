@@ -121,8 +121,8 @@ export function isContractError(err: unknown): boolean {
   return refused !== null || /execution reverted/i.test(err.message);
 }
 
-/** A one-line message for any error, without viem's multi-line details. */
+/** A one-line message for any error, without viem's multi-line details or a final period (callers add theirs). */
 export function errorMessage(err: unknown): string {
-  if (err instanceof BaseError) return revertReason(err) ?? err.shortMessage;
-  return err instanceof Error ? err.message : String(err);
+  const message = err instanceof BaseError ? (revertReason(err) ?? err.shortMessage) : err instanceof Error ? err.message : String(err);
+  return message.trim().replace(/\.+$/, '');
 }

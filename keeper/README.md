@@ -151,3 +151,10 @@ starts (including corrupted and replayed signatures), reminders, restarts and in
 later, repeated freezes, a lagging RPC and a reorganization, vault shortfalls, a token that reverts, owner, module
 and fallback-handler changes, a transaction that is not mined (re-sent at higher fees), webhook ordering and rate
 limits, and the HTTP endpoint. The ABIs in `src/abi.ts` are checked against the compiled contracts.
+
+`test/daemon.test.ts` runs the keeper as an operator does: `node src/cli.ts run` in its own process, against a
+chain that mines a block a second, alerting a webhook. It checks refills at window resets, a freeze and an
+escape-hatch start relayed over HTTP, an RPC outage (alerted after three failed passes, then the recovery), a
+`kill -9` with changes made while the keeper is down (reported once after the restart, the stale lock taken over),
+and a clean exit on SIGTERM. `KEEPER_E2E_VERBOSE=1 node --test test/daemon.test.ts` prints what the webhook and the
+console received.

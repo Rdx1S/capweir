@@ -1,7 +1,7 @@
 // A local chain with the real contracts: Safe v1.4.1, PocketModule, EscapeHatchModule, a PQOwner holding an
 // SLH-DSA-SHA2-128s key (signed through the SDK) and a mock ERC-20. Needs anvil and `forge build` in contracts/.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +36,18 @@ export const skipChain: string | undefined = !existsSync(`${OUT}PocketModule.sol
   : spawnSync('anvil', ['--version']).status !== 0
     ? 'anvil not found: install Foundry'
     : undefined;
+
+const temporary: string[] = [];
+process.once('exit', () => {
+  for (const dir of temporary) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A fresh folder in the system's temporary directory, removed when the test process exits. */
+export function temporaryDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  temporary.push(dir);
+  return dir;
+}
 
 export function artifact(contract: string): { abi: Abi; bytecode: Hex } {
   const json = JSON.parse(readFileSync(`${OUT}${contract}.sol/${contract}.json`, 'utf8'));
@@ -280,7 +292,7 @@ export async function deploy(rpcUrl: string) {
 
     /** A keeper config for one vault, with its state in a fresh temporary folder. */
     config(safe: Address, extra: Record<string, unknown> = {}): KeeperConfig {
-      const dir = mkdtempSync(join(tmpdir(), 'keeper-test-'));
+      const dir = temporaryDir('keeper-test-');
       return parseConfig(
         {
           rpcUrl,

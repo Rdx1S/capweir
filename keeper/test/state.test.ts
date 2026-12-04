@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { clientKey } from '../src/server.ts';
 import { lockState } from '../src/state.ts';
+import { temporaryDir } from './helpers.ts';
 
 test('one keeper per state file: a live holder blocks, a dead one is taken over', () => {
-  const path = join(mkdtempSync(join(tmpdir(), 'keeper-lock-')), 'keeper-state.json');
+  const path = join(temporaryDir('keeper-lock-'), 'keeper-state.json');
   writeFileSync(`${path}.lock`, String(process.ppid)); // a process that is alive
   assert.throws(() => lockState(path), /another keeper \(pid \d+\) is using/);
   writeFileSync(`${path}.lock`, '999999999'); // no such process

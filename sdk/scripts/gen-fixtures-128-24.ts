@@ -3,11 +3,14 @@
 // noble-post-quantum supports only w = 16, so these vectors come from the Rust signer in tools/slh-dsa. The script
 // first checks that signer against noble on SLH-DSA-SHA2-128s, both ways: same public keys, byte-identical
 // deterministic signatures, and each side accepts the other's hedged signatures. The two parameter sets share
-// every code path of the signer except their constants.
+// every code path of the signer except their constants. The 128-24 vectors are signed through the keys' tree caches,
+// and one of them again from scratch, which must give the same bytes.
 //
-// Usage: (cd ../tools/slh-dsa && cargo build --release) && npm run fixtures:128-24   (about a minute on a laptop)
+// Usage: (cd ../tools/slh-dsa && cargo build --release) && npm run fixtures:128-24   (about 20 s on a laptop)
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type Hex, concatHex, getAddress, keccak256, slice, toBytes } from 'viem';
 import { pqOwnerDigest, verifyPQ } from '../src/pq.ts';
@@ -17,7 +20,8 @@ if (!existsSync(SIGNER)) throw new Error('build the signer first: (cd tools/slh-
 
 const slhdsa = (...args: string[]): string =>
   execFileSync(SIGNER, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
-const keygen = (set: string, seed: Hex): { publicKey: Hex; secretKey: Hex } => JSON.parse(slhdsa('keygen', set, seed));
+const keygen = (set: string, seed: Hex, cache?: string): { publicKey: Hex; secretKey: Hex } =>
+  JSON.parse(slhdsa('keygen', set, seed, 'json', ...(cache ? ['--cache', cache] : [])));
 const seedFor = (tag: string, i: number): Hex =>
   slice(concatHex([keccak256(toBytes(`${tag}-${i}-a`)), keccak256(toBytes(`${tag}-${i}-b`))]), 0, 48);
 const fail = (what: string): never => {
@@ -44,22 +48,29 @@ console.log(`signer matches ${noble.generator} on SLH-DSA-SHA2-128s (${noble.vec
 
 // 2. SLH-DSA-SHA2-128-24: two keys, two messages each (one deterministic, one hedged).
 const SET = 'sha2-128-24';
-const keys = [0, 1].map((i) => keygen(SET, seedFor('fixture-128-24-seed', i)));
+const cacheDir = mkdtempSync(join(tmpdir(), 'slhdsa-'));
+const caches = [0, 1].map((i) => join(cacheDir, `key-${i}.cache`));
+const keys = [0, 1].map((i) => keygen(SET, seedFor('fixture-128-24-seed', i), caches[i]));
 const vectors: { publicKey: Hex; message: Hex; signature: Hex; deterministic: boolean }[] = [];
 for (let i = 0; i < 4; i++) {
   const { publicKey, secretKey } = keys[i >> 1];
   const message = keccak256(toBytes(`fixture-128-24-message-${i}`));
   const deterministic = i % 2 === 0;
-  const signature = slhdsa('sign', SET, secretKey, message, ...(deterministic ? ['det'] : [])) as Hex;
+  const mode = deterministic ? ['det'] : [];
+  const signature = slhdsa('sign', SET, secretKey, message, ...mode, '--cache', caches[i >> 1]) as Hex;
   if (slhdsa('verify', SET, publicKey, message, signature) !== 'true') fail(`128-24 vector ${i} failed its self-check`);
   vectors.push({ publicKey, message, signature, deterministic });
+}
+if (slhdsa('sign', SET, keys[0].secretKey, vectors[0].message, 'det') !== vectors[0].signature) {
+  fail('128-24 vector 0: signing without the tree cache gives different bytes');
 }
 
 // 3. A PQOwner signature: the test deploys PQOwner at this fixed address with key 0 on chain 31337.
 const pqOwner = getAddress(slice(keccak256(toBytes('PQOwner.128-24.fixture')), 12));
 const hash = keccak256(toBytes('fixture-128-24-owner-hash'));
 const ownerMessage = pqOwnerDigest({ chainId: 31337, pqOwner, hash });
-const ownerSignature = slhdsa('sign', SET, keys[0].secretKey, ownerMessage, 'det') as Hex;
+const ownerSignature = slhdsa('sign', SET, keys[0].secretKey, ownerMessage, 'det', '--cache', caches[0]) as Hex;
+rmSync(cacheDir, { recursive: true, force: true });
 
 const version = /^version = "(.+)"$/m.exec(
   readFileSync(new URL('../../tools/slh-dsa/Cargo.toml', import.meta.url), 'utf8'),

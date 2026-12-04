@@ -5,9 +5,12 @@
 //! - SLH-DSA-SHA2-128-24 from NIST SP 800-230 (initial public draft, April 2026), which limits a key to 2^24
 //!   signatures in exchange for a 3,856-byte signature and a much cheaper verification.
 //!
-//! Signing builds every Merkle tree it needs from scratch, in parallel. With SLH-DSA-SHA2-128-24 that is about
-//! 1.2 billion SHA-256 compressions for a key and 1.5 billion for a signature, so use a release build.
-//! The 128s path is checked byte for byte against noble-post-quantum by `sdk/scripts/gen-fixtures-128-24.ts`.
+//! Signing builds the Merkle trees it needs in parallel. SLH-DSA-SHA2-128-24 has a single XMSS tree (d = 1) of
+//! 2^22 leaves: building it is about 1.2 billion SHA-256 compressions, paid once by key generation. A signer that
+//! keeps a [`TreeCache`] (16 KiB of public nodes) skips it, which leaves the six 2^24-leaf FORS trees, about
+//! 0.3 billion compressions per signature; without the cache a signature costs about 1.5 billion. Use a release
+//! build. The 128s path is checked byte for byte against noble-post-quantum by
+//! `sdk/scripts/gen-fixtures-128-24.ts`.
 
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -482,6 +485,23 @@ fn climb(
 
 // ----- XMSS and the hypertree (FIPS 205, Sections 6 and 7) -------------------------------------------------------
 
+/// Leaf `i` of the XMSS tree at `adrs`: the WOTS+ public key of key pair i.
+fn xmss_leaf(p: &Params, ctx: &Ctx, sk_seed: &Node, adrs: &Adrs, i: u64) -> Node {
+    let mut a = *adrs;
+    a.set_type_and_clear(WOTS_HASH);
+    a.keypair = i as u32;
+    wots_pk_gen(p, ctx, sk_seed, &a)
+}
+
+/// The node at height `z` and index `i` of the XMSS tree at `adrs`, from its children.
+fn xmss_node(ctx: &Ctx, adrs: &Adrs, z: u32, i: u64, l: &Node, r: &Node) -> Node {
+    let mut a = *adrs;
+    a.set_type_and_clear(TREE);
+    a.height = z;
+    a.index = i as u32;
+    ctx.thash(&a, &[l, r])
+}
+
 /// Root of the XMSS tree at `adrs` (layer and tree set) and the authentication path of `target`.
 fn xmss_tree(
     p: &Params,
@@ -490,25 +510,146 @@ fn xmss_tree(
     adrs: &Adrs,
     target: Option<u64>,
 ) -> (Node, Vec<Node>) {
-    let leaf = |i: u64| {
-        let mut a = *adrs;
-        a.set_type_and_clear(WOTS_HASH);
-        a.keypair = i as u32;
-        wots_pk_gen(p, ctx, sk_seed, &a)
-    };
-    let node = |z: u32, i: u64, l: &Node, r: &Node| {
-        let mut a = *adrs;
-        a.set_type_and_clear(TREE);
-        a.height = z;
-        a.index = i as u32;
-        ctx.thash(&a, &[l, r])
-    };
+    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
+    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
     merkle(p.hp, 0, target, &leaf, &node)
 }
 
+// ----- tree cache for single-tree parameter sets ------------------------------------------------------------------
+
+/// Height of the cached level: the roots of the subtrees one task builds.
+const CACHE_HEIGHT: usize = TASK_HEIGHT;
+
+/// The nodes at height 12 of the single XMSS tree of a d = 1 key, left to right: 1,024 nodes (16 KiB) for
+/// SLH-DSA-SHA2-128-24.
+///
+/// Every signature of such a key uses the same tree. With this level a signature rebuilds only the 4,096-leaf
+/// subtree under its leaf instead of all 2^22 leaves, and the FORS trees become the only real work. The nodes are
+/// public values, hashes of WOTS+ public keys like the nodes authentication paths reveal, so the cache can be
+/// stored and copied like the public key. It is checked against the public key whenever it is built or loaded.
+pub struct TreeCache {
+    public_key: [u8; 2 * N],
+    nodes: Vec<Node>,
+}
+
+impl TreeCache {
+    /// Builds the cache of an existing key, at the cost of a key generation.
+    pub fn build(p: &Params, keys: &Keys) -> Result<TreeCache, String> {
+        check_single_tree(p)?;
+        let ctx = Ctx::new(&keys.pk_seed);
+        let adrs = Adrs::default();
+        let nodes = xmss_level(p, &ctx, &keys.sk_seed, &adrs);
+        if level_path(p, &ctx, &adrs, &nodes, None).0 != keys.pk_root {
+            return Err("the secret key does not match its own public key".into());
+        }
+        Ok(TreeCache {
+            public_key: keys.public_key(),
+            nodes,
+        })
+    }
+
+    /// Loads a cache written by [`TreeCache::to_bytes`] and checks that it hashes to the public key's root.
+    pub fn from_bytes(p: &Params, public_key: &[u8], bytes: &[u8]) -> Result<TreeCache, String> {
+        check_single_tree(p)?;
+        let public_key: [u8; 2 * N] = public_key
+            .try_into()
+            .map_err(|_| format!("public key must be {} bytes", 2 * N))?;
+        let count = 1usize << (p.hp - CACHE_HEIGHT);
+        if bytes.len() != count * N {
+            return Err(format!(
+                "a {} tree cache is {} bytes, got {}",
+                p.name,
+                count * N,
+                bytes.len()
+            ));
+        }
+        let nodes: Vec<Node> = (0..count).map(|i| node_at(bytes, i)).collect();
+        let (pk_seed, pk_root) = (node_at(&public_key, 0), node_at(&public_key, 1));
+        let ctx = Ctx::new(&pk_seed);
+        if level_path(p, &ctx, &Adrs::default(), &nodes, None).0 != pk_root {
+            return Err("the tree cache does not belong to this public key".into());
+        }
+        Ok(TreeCache { public_key, nodes })
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.nodes.concat()
+    }
+
+    /// The public key the cache belongs to.
+    pub fn public_key(&self) -> [u8; 2 * N] {
+        self.public_key
+    }
+}
+
+fn check_single_tree(p: &Params) -> Result<(), String> {
+    if p.d == 1 && p.hp > CACHE_HEIGHT {
+        Ok(())
+    } else {
+        Err(format!("{} has no single tree to cache", p.name))
+    }
+}
+
+/// The nodes at height CACHE_HEIGHT of the XMSS tree at `adrs`, one parallel task per subtree.
+fn xmss_level(p: &Params, ctx: &Ctx, sk_seed: &Node, adrs: &Adrs) -> Vec<Node> {
+    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
+    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
+    (0..1u64 << (p.hp - CACHE_HEIGHT))
+        .into_par_iter()
+        .map(|s| merkle(CACHE_HEIGHT, s << CACHE_HEIGHT, None, &leaf, &node).0)
+        .collect()
+}
+
+/// The root above the cached level and, for subtree `target`, the authentication path from there up.
+fn level_path(
+    p: &Params,
+    ctx: &Ctx,
+    adrs: &Adrs,
+    nodes: &[Node],
+    target: Option<u64>,
+) -> (Node, Vec<Node>) {
+    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
+    reduce(nodes.to_vec(), CACHE_HEIGHT, p.hp, 0, target, &node, false)
+}
+
+/// Authentication path of leaf `idx`: its own subtree supplies the lower CACHE_HEIGHT siblings, the cache the rest.
+fn cached_auth_path(
+    p: &Params,
+    ctx: &Ctx,
+    sk_seed: &Node,
+    adrs: &Adrs,
+    idx: u32,
+    cache: &TreeCache,
+) -> Vec<Node> {
+    let leaf = |i: u64| xmss_leaf(p, ctx, sk_seed, adrs, i);
+    let node = |z: u32, i: u64, l: &Node, r: &Node| xmss_node(ctx, adrs, z, i, l, r);
+    let subtree = idx as u64 >> CACHE_HEIGHT;
+    let in_subtree = idx as u64 & ((1 << CACHE_HEIGHT) - 1);
+    let (_, mut auth) = merkle(
+        CACHE_HEIGHT,
+        subtree << CACHE_HEIGHT,
+        Some(in_subtree),
+        &leaf,
+        &node,
+    );
+    auth.extend(level_path(p, ctx, adrs, &cache.nodes, Some(subtree)).1);
+    auth
+}
+
 /// xmss_sign (Algorithm 10): the WOTS+ signature, then the authentication path.
-fn xmss_sign(p: &Params, ctx: &Ctx, msg: &Node, sk_seed: &Node, idx: u32, adrs: &Adrs) -> Vec<u8> {
-    let (_, auth) = xmss_tree(p, ctx, sk_seed, adrs, Some(idx as u64));
+fn xmss_sign(
+    p: &Params,
+    ctx: &Ctx,
+    msg: &Node,
+    sk_seed: &Node,
+    idx: u32,
+    adrs: &Adrs,
+    cache: Option<&TreeCache>,
+) -> Vec<u8> {
+    let auth = match cache {
+        Some(cache) => cached_auth_path(p, ctx, sk_seed, adrs, idx, cache),
+        None => xmss_tree(p, ctx, sk_seed, adrs, Some(idx as u64)).1,
+    };
     let mut a = *adrs;
     a.set_type_and_clear(WOTS_HASH);
     a.keypair = idx;
@@ -531,6 +672,7 @@ fn xmss_pk_from_sig(p: &Params, ctx: &Ctx, idx: u32, sig: &[u8], msg: &Node, adr
     climb(ctx, &mut a, node0, idx, &sig[wots_bytes..], p.hp)
 }
 
+/// ht_sign (Algorithm 12). `cache` covers layer 0, which is the whole hypertree when d = 1.
 fn ht_sign(
     p: &Params,
     ctx: &Ctx,
@@ -538,19 +680,20 @@ fn ht_sign(
     sk_seed: &Node,
     mut idx_tree: u64,
     mut idx_leaf: u32,
+    cache: Option<&TreeCache>,
 ) -> Vec<u8> {
     let mut adrs = Adrs {
         tree: idx_tree,
         ..Adrs::default()
     };
-    let mut sig = xmss_sign(p, ctx, msg, sk_seed, idx_leaf, &adrs);
+    let mut sig = xmss_sign(p, ctx, msg, sk_seed, idx_leaf, &adrs, cache);
     let mut root = xmss_pk_from_sig(p, ctx, idx_leaf, &sig, msg, &adrs);
     for j in 1..p.d {
         idx_leaf = (idx_tree & ((1 << p.hp) - 1)) as u32;
         idx_tree >>= p.hp;
         adrs.layer = j as u32;
         adrs.tree = idx_tree;
-        let layer_sig = xmss_sign(p, ctx, &root, sk_seed, idx_leaf, &adrs);
+        let layer_sig = xmss_sign(p, ctx, &root, sk_seed, idx_leaf, &adrs, None);
         if j < p.d - 1 {
             root = xmss_pk_from_sig(p, ctx, idx_leaf, &layer_sig, &root, &adrs);
         }
@@ -685,19 +828,34 @@ impl Keys {
 
 /// slh_keygen_internal (Algorithm 18) from a 3n-byte seed SK.seed || SK.prf || PK.seed, as noble's keygen(seed).
 pub fn keygen(p: &Params, seed: &[u8; 3 * N]) -> Keys {
+    keygen_with_cache(p, seed).0
+}
+
+/// [`keygen`], also returning the [`TreeCache`] of a d = 1 set, which key generation computes anyway.
+pub fn keygen_with_cache(p: &Params, seed: &[u8; 3 * N]) -> (Keys, Option<TreeCache>) {
     let (sk_seed, sk_prf, pk_seed) = (node_at(seed, 0), node_at(seed, 1), node_at(seed, 2));
     let ctx = Ctx::new(&pk_seed);
     let adrs = Adrs {
         layer: p.d as u32 - 1,
         ..Adrs::default()
     };
-    let (pk_root, _) = xmss_tree(p, &ctx, &sk_seed, &adrs, None);
-    Keys {
+    let (pk_root, nodes) = if check_single_tree(p).is_ok() {
+        let nodes = xmss_level(p, &ctx, &sk_seed, &adrs);
+        (level_path(p, &ctx, &adrs, &nodes, None).0, Some(nodes))
+    } else {
+        (xmss_tree(p, &ctx, &sk_seed, &adrs, None).0, None)
+    };
+    let keys = Keys {
         sk_seed,
         sk_prf,
         pk_seed,
         pk_root,
-    }
+    };
+    let cache = nodes.map(|nodes| TreeCache {
+        public_key: keys.public_key(),
+        nodes,
+    });
+    (keys, cache)
 }
 
 /// M' for pure mode with an empty context: toByte(0, 1) || toByte(0, 1) || M (Algorithm 22).
@@ -722,7 +880,24 @@ fn split_digest<'a>(p: &Params, digest: &'a [u8]) -> (&'a [u8], u64, u32) {
 }
 
 /// slh_sign in pure mode with an empty context. `opt_rand = None` signs deterministically (opt_rand = PK.seed).
-pub fn sign(p: &Params, keys: &Keys, msg: &[u8], opt_rand: Option<&Node>) -> Vec<u8> {
+/// `cache`, for d = 1 sets only, spares rebuilding the XMSS tree and gives byte-identical signatures.
+///
+/// Every signature is verified before it is returned. A fault or corrupted key material then produces an error
+/// instead of a bad signature: a WOTS+ key that signs a wrong FORS root has signed two different messages, which
+/// exposes one-time key material.
+pub fn sign(
+    p: &Params,
+    keys: &Keys,
+    msg: &[u8],
+    opt_rand: Option<&Node>,
+    cache: Option<&TreeCache>,
+) -> Result<Vec<u8>, String> {
+    if let Some(cache) = cache {
+        check_single_tree(p)?;
+        if cache.public_key != keys.public_key() {
+            return Err("the tree cache belongs to another key".into());
+        }
+    }
     let m = pure_message(msg);
     let ctx = Ctx::new(&keys.pk_seed);
     let r = trunc(&hmac_sha256(
@@ -740,13 +915,18 @@ pub fn sign(p: &Params, keys: &Keys, msg: &[u8], opt_rand: Option<&Node>) -> Vec
     adrs.keypair = idx_leaf;
     let sig_fors = fors_sign(p, &ctx, md, &keys.sk_seed, &adrs);
     let pk_fors = fors_pk_from_sig(p, &ctx, &sig_fors, md, &adrs);
-    let sig_ht = ht_sign(p, &ctx, &pk_fors, &keys.sk_seed, idx_tree, idx_leaf);
+    let sig_ht = ht_sign(p, &ctx, &pk_fors, &keys.sk_seed, idx_tree, idx_leaf, cache);
 
     let mut sig = Vec::with_capacity(p.sig_bytes());
     sig.extend_from_slice(&r);
     sig.extend(sig_fors);
     sig.extend(sig_ht);
-    sig
+    if !verify(p, &keys.public_key(), msg, &sig) {
+        return Err(
+            "the signature failed verification and was withheld (corrupted key material or a fault)".into(),
+        );
+    }
+    Ok(sig)
 }
 
 /// slh_verify in pure mode with an empty context.
@@ -813,11 +993,87 @@ mod tests {
     #[test]
     fn sha2_128s_round_trip() {
         let keys = keygen(&SHA2_128S, &[7u8; 48]);
-        let sig = sign(&SHA2_128S, &keys, b"capweir", None);
+        let sig = sign(&SHA2_128S, &keys, b"capweir", None, None).unwrap();
         assert!(verify(&SHA2_128S, &keys.public_key(), b"capweir", &sig));
         let mut bad = sig.clone();
         bad[100] ^= 1;
         assert!(!verify(&SHA2_128S, &keys.public_key(), b"capweir", &bad));
         assert!(!verify(&SHA2_128S, &keys.public_key(), b"capweis", &sig));
+    }
+
+    /// A d = 1 set small enough for debug builds that runs every code path of SLH-DSA-SHA2-128-24: a 2^14-leaf tree
+    /// (four cached nodes), w = 4, and a digest without idx_tree bytes.
+    const TOY_D1: Params = Params {
+        name: "toy-d1",
+        h: 14,
+        d: 1,
+        hp: 14,
+        a: 6,
+        k: 4,
+        lgw: 2,
+        m: 5,
+    };
+
+    #[test]
+    fn tree_cache_gives_the_same_signatures_as_the_full_tree() {
+        let p = TOY_D1;
+        assert_eq!(p.md_bytes() + p.tree_bytes() + p.leaf_bytes(), p.m);
+        let (keys, cache) = keygen_with_cache(&p, &[9u8; 48]);
+        let cache = cache.expect("d = 1 sets get a cache");
+        assert_eq!(cache.to_bytes().len(), 4 * N);
+
+        for msg in [&b"capweir"[..], b"", &[0xff; 32]] {
+            let full = sign(&p, &keys, msg, None, None).unwrap();
+            assert_eq!(sign(&p, &keys, msg, None, Some(&cache)).unwrap(), full);
+            assert!(verify(&p, &keys.public_key(), msg, &full));
+        }
+        let hedged = sign(&p, &keys, b"capweir", Some(&[1; N]), Some(&cache)).unwrap();
+        assert_eq!(
+            hedged,
+            sign(&p, &keys, b"capweir", Some(&[1; N]), None).unwrap()
+        );
+
+        assert_eq!(
+            TreeCache::build(&p, &keys).unwrap().to_bytes(),
+            cache.to_bytes()
+        );
+        let loaded = TreeCache::from_bytes(&p, &keys.public_key(), &cache.to_bytes()).unwrap();
+        assert_eq!(loaded.public_key(), keys.public_key());
+        assert_eq!(
+            sign(&p, &keys, b"x", None, Some(&loaded)).unwrap(),
+            sign(&p, &keys, b"x", None, None).unwrap()
+        );
+    }
+
+    #[test]
+    fn tree_cache_rejects_tampering_and_other_keys() {
+        let p = TOY_D1;
+        let (keys, cache) = keygen_with_cache(&p, &[9u8; 48]);
+        let bytes = cache.unwrap().to_bytes();
+        for i in [0, 17, bytes.len() - 1] {
+            let mut bad = bytes.clone();
+            bad[i] ^= 1;
+            assert!(TreeCache::from_bytes(&p, &keys.public_key(), &bad).is_err());
+        }
+        assert!(TreeCache::from_bytes(&p, &keys.public_key(), &bytes[N..]).is_err());
+
+        let (other, other_cache) = keygen_with_cache(&p, &[8u8; 48]);
+        assert!(TreeCache::from_bytes(&p, &other.public_key(), &bytes).is_err());
+        let cache = TreeCache::from_bytes(&p, &keys.public_key(), &bytes).unwrap();
+        assert!(sign(&p, &other, b"x", None, Some(&cache)).is_err());
+        assert!(sign(&p, &keys, b"x", None, other_cache.as_ref()).is_err());
+
+        let (keys_128s, none) = keygen_with_cache(&SHA2_128S, &[7u8; 48]);
+        assert!(none.is_none());
+        assert!(TreeCache::build(&SHA2_128S, &keys_128s).is_err());
+    }
+
+    #[test]
+    fn signatures_that_fail_verification_are_withheld() {
+        let mut sk = keygen(&TOY_D1, &[9u8; 48]).secret_key();
+        sk[4 * N - 1] ^= 1; // PK.root no longer matches SK.seed
+        let keys = Keys::from_secret_key(&sk).unwrap();
+        assert!(sign(&TOY_D1, &keys, b"x", None, None).is_err());
+        assert!(TreeCache::build(&TOY_D1, &keys).is_err());
     }
 }

@@ -21,7 +21,7 @@ assumption available. Public keys are 32 bytes in both sets.
 | Signatures per key | 2^64 (unlimited in practice) | at most 2^24 |
 | Signature | 7,856 bytes | 3,856 bytes |
 | Verification | ~800k gas | ~150k gas |
-| Signing | ~1 s in JavaScript (noble), any FIPS 205 implementation or HSM | ~4 s per key, ~5 s per signature (Rust, 10 cores) |
+| Signing | ~1 s in JavaScript (noble), any FIPS 205 implementation or HSM | ~4 s once per key; ~0.9 s per signature with the key's 16 KiB tree cache, ~5 s without (Rust, 10 cores) |
 
 Owners depend on the `IPQVerifier` interface only, so leanSPHINCS or the final SP 800-230 sets can be added
 without touching account logic.
@@ -43,7 +43,7 @@ needs both signatures. Security is the stronger of the two keys against each att
 | Classical thief | one key | nothing on the Safe; can freeze pockets if that key is a guardian |
 | Classical thief | both keys | everything (the root is compromised) |
 | Quantum attacker | ECDSA key derived from its public key | nothing on the Safe; can freeze pockets (denial of service only); can drain at most the current pocket balances if agent hot keys are ECDSA |
-| Compromised agent (server breach, prompt injection) | its pocket key | spend at most `cap` per window until frozen |
+| Compromised agent (server breach, prompt injection) | its pocket key | spend the pocket's balance plus `cap` per new window until frozen: up to `2 × cap` at once, then `cap` per period |
 
 ### PocketModule
 
@@ -58,9 +58,19 @@ Why the budget is a balance and not a signature policy: x402's exact scheme pays
 a smart-account payer the token checks it through ERC-1271, which is a `view` call, so a signature policy cannot
 record cumulative spending. A separate pocket enforces the budget for every client without adapters.
 
+The bound holds whatever the agent does with the pocket, DeFi included: it can lose what the pocket received and no
+more. It bounds the loss, not the behavior; restricting what the agent may call is a policy on the pocket account
+itself. Agents that must manage assets that stay in the Safe, such as its lending or LP positions, cannot work
+through a pocket at all: that needs call-level policies with value-at-risk limits (roadmap item 2).
+
 Freezing: the Safe, any guardian (directly or by EIP-712 signature, which works for ERC-1271 guardians such as a
 PQOwner), or the pocket's own agent. Unfreezing goes through the Safe only and bumps a nonce that invalidates
 outstanding freeze signatures.
+
+Relaying: a freeze signature names the Safe, the current freeze nonce and a deadline, so it dies at the next
+unfreeze or at its deadline, and replaying it before then only repeats a freeze. An escape-hatch signature is
+consumed by its initiation (nonce) and also carries a deadline. A relayer should simulate each call (`eth_call`)
+before sending it, so an invalid or replayed signature costs it nothing but an RPC request.
 
 ### EscapeHatchModule
 
@@ -90,15 +100,22 @@ the owner sees `Initiated` (monitoring is part of the product), cancels with bot
 - **Multisigs with several ECDSA owners.** If the threshold can be met by ECDSA owners alone, a quantum attacker can
   meet it and remove the modules. A Safe guard that requires the PQOwner's signature is on the roadmap; the tested
   setup is one ECDSA key plus one PQOwner.
-- **Window bursts.** Windows roll from the first refill after expiry, so up to `2 × cap` can leave around a window
-  boundary. A token bucket would smooth this.
+- **Window bursts.** Windows roll from the first refill after expiry, so up to `2 × cap` can leave in a short time
+  around a window boundary: what the pocket already holds plus the next window's top-up. This is not a double
+  spend, and a token bucket alone would not remove it (a full pocket plus a full bucket is still `2 × cap`). What
+  shrinks it is a shorter period with a proportionally smaller cap: an hourly cap of 1/24 of the daily budget
+  limits the burst to 1/12 of a day's budget. That needs automatic refills, the keeper on the roadmap.
 - **Hot keys are classical.** Agent pocket keys are ordinary keys; the loss is bounded by the pocket, not prevented.
 - **L2 posture.** On an L2 the vault is only as post-quantum as the L2's proof system and admin keys.
 - **Signer ergonomics.** SLH-DSA-SHA2-128s signing takes about a second in JavaScript and signatures are 7.9 KB.
-  The compact set has no JavaScript signer yet (noble supports only w = 16): `tools/slh-dsa` signs in about 5 s on a
-  laptop, and a WASM build for the SDK is on the roadmap. Hardware wallets do not sign SLH-DSA Ethereum transactions
-  yet, so the PQ key should live offline and be used rarely.
-- **Draft parameters.** SP 800-230 is an initial public draft; the compact set may change before it is final, and a
-  vault would then move to a new PQOwner through the Safe. Nothing enforces the 2^24 limit on chain: the signer
-  must count.
+  The compact set has no JavaScript signer yet (noble supports only w = 16): `tools/slh-dsa` signs in about 0.9 s on
+  a laptop with the key's tree cache. Compiled to WebAssembly it takes 38 s on one thread, since WebAssembly has no
+  SHA instructions; spreading the FORS trees over Web Workers is the next step. Hardware wallets do not sign
+  SLH-DSA Ethereum transactions yet, so the PQ key should live offline and be used rarely.
+- **Draft parameters.** SP 800-230 is still an initial public draft (comments closed June 12, 2026; no final
+  version as of December 2026). The compact set may change before it is final, and a vault would then move to a new
+  PQOwner through the Safe. NIST does not approve these sets for general-purpose use and requires users to make
+  sure a key never exceeds 2^24 signatures. That cannot be enforced on chain, because ERC-1271 checks are `view`
+  calls and a signature can exist without ever being submitted: the signer's operator must count. The compact
+  vectors come from our own signer; third-party vectors do not exist yet.
 - **Not audited.**

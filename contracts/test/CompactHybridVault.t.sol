@@ -8,11 +8,13 @@ import {SafeTestBase} from "./utils/SafeTestBase.sol";
 
 /// @notice The hybrid root with the compact SP 800-230 (draft) parameter set: a Safe v1.4.1 with owners
 ///         {ECDSA key, PQOwner(SLH-DSA-SHA2-128-24)} and threshold 2. Keys and signatures come from the Rust signer
-///         (tools/slh-dsa); the test is skipped when it is not built. Expect ~10 s: the signer needs ~4 s for the
-///         key and ~5 s for the signature.
+///         (tools/slh-dsa); the test is skipped when it is not built. Expect ~5 s: the signer needs ~4 s for the
+///         key, then ~1 s for the signature thanks to the key's tree cache.
 contract CompactHybridVaultTest is SafeTestBase {
     string internal constant SIGNER = "../tools/slh-dsa/target/release/slhdsa";
     string internal constant SET = "sha2-128-24";
+    /// The key's public XMSS nodes (16 KiB), written by keygen; with them a signature skips rebuilding the tree.
+    string internal constant TREE_CACHE = "../tools/slh-dsa/target/compact-root.cache";
 
     Safe internal safe;
     PQOwner internal pqOwner;
@@ -48,8 +50,9 @@ contract CompactHybridVaultTest is SafeTestBase {
     /// @return built false when the signer is missing (the test is then skipped).
     function _setUpVault() internal returns (bool built) {
         bytes memory seed = abi.encodePacked(keccak256("compact-root"), bytes16(keccak256("compact-root#2")));
-        string[] memory cmd = new string[](5);
+        string[] memory cmd = new string[](7);
         (cmd[0], cmd[1], cmd[2], cmd[3], cmd[4]) = (SIGNER, "keygen", SET, vm.toString(seed), "abi");
+        (cmd[5], cmd[6]) = ("--cache", TREE_CACHE);
         bytes memory keys;
         try vm.ffi(cmd) returns (bytes memory out) {
             keys = out;
@@ -71,9 +74,10 @@ contract CompactHybridVaultTest is SafeTestBase {
     }
 
     function _sign(bytes32 message) internal returns (bytes memory) {
-        string[] memory cmd = new string[](6);
+        string[] memory cmd = new string[](8);
         (cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5]) =
         (SIGNER, "sign", SET, vm.toString(secretKey), vm.toString(message), "det");
+        (cmd[6], cmd[7]) = ("--cache", TREE_CACHE);
         return vm.ffi(cmd);
     }
 

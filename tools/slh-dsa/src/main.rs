@@ -1,33 +1,58 @@
 //! Command-line signer. Prints results on stdout and timings on stderr.
 
-use slh_dsa_tool::{keygen, sign, verify, Keys, Params, N};
+use slh_dsa_tool::{keygen, keygen_with_cache, sign, verify, Keys, Params, TreeCache, N};
 use std::io::Read;
 use std::time::Instant;
 
 const USAGE: &str = "usage:
-  slhdsa keygen <set> <seed> [json | abi]          seed: 48 bytes (SK.seed || SK.prf || PK.seed)
-  slhdsa sign   <set> <secret key | seed> <message> [det | <opt_rand>]
+  slhdsa keygen <set> <seed> [json | abi] [--cache <file>]   seed: 48 bytes (SK.seed || SK.prf || PK.seed)
+  slhdsa cache  <set> <secret key | seed> <file>
+  slhdsa sign   <set> <secret key | seed> <message> [det | <opt_rand>] [--cache <file>]
   slhdsa verify <set> <public key> <message> <signature>
 sets: sha2-128s, sha2-128-24. Values are hex, 0x optional. The secret key is the 64-byte
 SK.seed || SK.prf || PK.seed || PK.root that keygen prints; a seed makes sign run keygen first.
-Signing is hedged with 16 random bytes unless `det` (opt_rand = PK.seed) or an explicit opt_rand is given.";
+Signing is hedged with 16 random bytes unless `det` (opt_rand = PK.seed) or an explicit opt_rand is given.
+--cache (sha2-128-24): the key's 16 KiB of public XMSS nodes. keygen and cache write the file, sign reads it
+and then rebuilds only the FORS trees, about five times faster. The file is checked against the key.";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Err(err) = run(&args) {
-        eprintln!("error: {err}\n\n{USAGE}");
-        std::process::exit(2);
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let cache = match args.iter().position(|a| a == "--cache") {
+        Some(i) if i + 1 < args.len() => {
+            let path = args.remove(i + 1);
+            args.remove(i);
+            Some(path)
+        }
+        Some(_) => fail("--cache needs a file"),
+        None => None,
+    };
+    if let Err(err) = run(&args, cache.as_deref()) {
+        fail(&err);
     }
 }
 
-fn run(args: &[String]) -> Result<(), String> {
+fn fail(err: &str) -> ! {
+    eprintln!("error: {err}\n\n{USAGE}");
+    std::process::exit(2);
+}
+
+fn run(args: &[String], cache: Option<&str>) -> Result<(), String> {
     let command = args.first().ok_or("missing command")?;
     let set = args.get(1).ok_or("missing parameter set")?;
     let p = Params::by_name(set).ok_or_else(|| format!("unknown parameter set `{set}`"))?;
     let started = Instant::now();
     match command.as_str() {
         "keygen" => {
-            let keys = keygen(&p, &seed(&hex(args.get(2), "seed")?)?);
+            let seed = seed(&hex(args.get(2), "seed")?)?;
+            let keys = match cache {
+                Some(path) => {
+                    let (keys, tree) = keygen_with_cache(&p, &seed);
+                    let tree = tree.ok_or_else(|| format!("{} has no tree to cache", p.name))?;
+                    write_cache(path, &tree)?;
+                    keys
+                }
+                None => keygen(&p, &seed),
+            };
             match args.get(3).map(String::as_str) {
                 None | Some("json") => println!(
                     "{{\"publicKey\":\"0x{}\",\"secretKey\":\"0x{}\"}}",
@@ -47,16 +72,19 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
             }
         }
+        "cache" => {
+            let keys = secret_keys(&p, args.get(2))?;
+            let path = args.get(3).ok_or("missing cache file")?;
+            write_cache(path, &TreeCache::build(&p, &keys)?)?;
+        }
         "sign" => {
-            let key = hex(args.get(2), "secret key")?;
-            let keys = match key.len() {
-                n if n == 4 * N => Keys::from_secret_key(&key).ok_or("bad secret key")?,
-                n if n == 3 * N => keygen(&p, &seed(&key)?),
-                n => {
-                    return Err(format!(
-                        "secret key must be 64 bytes (or a 48-byte seed), got {n}"
-                    ))
+            let keys = secret_keys(&p, args.get(2))?;
+            let tree = match cache {
+                Some(path) => {
+                    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+                    Some(TreeCache::from_bytes(&p, &keys.public_key(), &bytes)?)
                 }
+                None => None,
             };
             let message = hex(args.get(3), "message")?;
             let opt_rand = match args.get(4).map(String::as_str) {
@@ -64,7 +92,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 Some(value) => Some(node(&hex(Some(&value.to_string()), "opt_rand")?)?),
                 None => Some(random_node()?),
             };
-            let sig = sign(&p, &keys, &message, opt_rand.as_ref());
+            let sig = sign(&p, &keys, &message, opt_rand.as_ref(), tree.as_ref())?;
             println!("0x{}", to_hex(&sig));
         }
         "verify" => {
@@ -82,6 +110,22 @@ fn run(args: &[String]) -> Result<(), String> {
         started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// A 64-byte secret key, or a 48-byte seed that is expanded with keygen first.
+fn secret_keys(p: &Params, value: Option<&String>) -> Result<Keys, String> {
+    let key = hex(value, "secret key")?;
+    match key.len() {
+        n if n == 4 * N => Keys::from_secret_key(&key).ok_or_else(|| "bad secret key".into()),
+        n if n == 3 * N => Ok(keygen(p, &seed(&key)?)),
+        n => Err(format!(
+            "secret key must be 64 bytes (or a 48-byte seed), got {n}"
+        )),
+    }
+}
+
+fn write_cache(path: &str, tree: &TreeCache) -> Result<(), String> {
+    std::fs::write(path, tree.to_bytes()).map_err(|e| format!("{path}: {e}"))
 }
 
 fn hex(value: Option<&String>, what: &str) -> Result<Vec<u8>, String> {

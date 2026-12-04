@@ -52,7 +52,8 @@ Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra)
 
 Root operations are rare by design (setting budgets, freezing, migrating), so even the standard set is affordable on
 L1 and negligible on L2s. The compact set cuts a root transaction by two thirds. In exchange, a key must never
-sign more than 2^24 messages, and signing is slower: about 4 s for a key and 5 s per signature on a laptop, with the
+sign more than 2^24 messages (NIST does not approve the draft sets for general-purpose use), and signing is heavier:
+a key takes about 4 s once, then a signature about 1 s on a laptop with the key's 16 KiB tree cache, using the
 Rust signer in [`tools/slh-dsa`](tools/slh-dsa/README.md).
 
 ## Repository layout
@@ -95,15 +96,20 @@ git clone --recursive <repo-url> capweir && cd capweir
   `contracts/test/fixtures`.
 - noble supports only w = 16, so the compact set's vectors come from `tools/slh-dsa`. Both parameter sets run the
   same Rust code, and on SLH-DSA-SHA2-128s it matches noble byte for byte: same keys, identical deterministic
-  signatures, and each side accepts the other's randomized signatures.
+  signatures, and each side accepts the other's randomized signatures. The Rust signer and the Solidity verifier
+  are separate implementations, but written by the same team: no third-party SP 800-230 vectors exist yet, and
+  NIST's ACVP vectors or a second implementation are the check to add when they appear.
+- The Rust signer verifies every signature before releasing it, and its tree cache yields byte-identical
+  signatures (Rust tests, the fixture script, and the compact Safe test, which signs through the cache).
 - Fuzzing: flipping any single bit of a signature must make it invalid.
 - End-to-end: real Safe v1.4.1 transactions signed by an ECDSA key and an SLH-DSA key; the SDK's encodings are
   cross-checked against Solidity through `vm.ffi`.
 
 ## Roadmap
 
-1. Compact set in the SDK: a WASM build of `tools/slh-dsa` so apps can sign SLH-DSA-SHA2-128-24, tracking SP 800-230
-   to its final version (the verifier is done: ~150k gas).
+1. Compact set in the SDK: `tools/slh-dsa` already compiles to WebAssembly (38 s for a cached signature on one
+   thread); next is spreading the FORS trees over Web Workers, which needs no SharedArrayBuffer, and tracking
+   SP 800-230 to its final version (the verifier is done: ~150k gas).
 2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
 3. x402 client helpers and a pocket keeper/monitor (refills, alerts on `Initiated` and `SafeFrozen`).
 4. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.

@@ -1,6 +1,6 @@
 [package]
 name = "slh-dsa-tool"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "FIPS 205 SLH-DSA signer for SLH-DSA-SHA2-128s and the NIST SP 800-230 (draft) set SLH-DSA-SHA2-128-24"
 publish = false

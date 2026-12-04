@@ -206,29 +206,49 @@ describe('the compact signer', { timeout: 600_000 }, () => {
     assert.ok(!wasm.verify(bytesOf(keys.publicKey), bytesOf(deterministic.message), randomBytes(3856)));
   });
 
-  test('rebuilds the tree cache of a secret key', { skip: chromePath ? 'the Chrome test below covers it' : false }, async () => {
+  test('rebuilds the tree cache of a secret key', async () => {
     assert.equal(await signer.buildCache(keys.secretKey), keys.cache);
   });
 
   describe('in Chrome, on Web Workers', { skip: chromePath ? false : 'no Chrome found (set CHROME_PATH)' }, () => {
-    test('signs the PQOwner vector and rebuilds the tree cache, without cross-origin isolation', async () => {
-      const page = `<!doctype html><meta charset="utf-8"><title>compact signer</title>
+    const page = `<!doctype html><meta charset="utf-8"><title>compact signer</title>
 <script type="module">
 import { createCompactPQSigner } from '/src/compact/index.ts';
+import { createPasskeyRootKey, registerPasskey, unlockPasskeyRootKey } from '/src/passkey.ts';
+const seconds = (since) => (performance.now() - since) / 1000;
 window.check = async ({ secretKey, publicKey, cache, message }) => {
   const signer = createCompactPQSigner();
   try {
-    let started = performance.now();
+    const started = performance.now();
     const signature = await signer.sign(secretKey, message, { cache, deterministic: true });
-    const signSeconds = (performance.now() - started) / 1000;
-    started = performance.now();
-    const rebuilt = await signer.buildCache(secretKey);
-    const cacheSeconds = (performance.now() - started) / 1000;
     return {
-      signature, signSeconds, cacheSeconds, rebuilt, workers: signer.workers,
+      signature, signSeconds: seconds(started), workers: signer.workers,
       valid: await signer.verify(publicKey, message, signature),
-      isolated: self.crossOriginIsolated, sharedMemory: typeof SharedArrayBuffer,
-      agent: navigator.userAgent,
+      isolated: self.crossOriginIsolated, sharedMemory: typeof SharedArrayBuffer, agent: navigator.userAgent,
+    };
+  } finally {
+    signer.close();
+  }
+};
+window.passkey = async (message) => {
+  const signer = createCompactPQSigner();
+  try {
+    let started = performance.now();
+    const key = await createPasskeyRootKey(signer, { rpName: 'Vault tests', userName: 'Treasury root key' });
+    const createSeconds = seconds(started);
+    started = performance.now();
+    const secretKey = await unlockPasskeyRootKey(key);
+    const signature = await signer.sign(secretKey, message, { cache: key.cache });
+    const signSeconds = seconds(started);
+    const again = await unlockPasskeyRootKey(key);
+    const same = again.every((byte, i) => byte === secretKey[i]);
+    secretKey.fill(0);
+    again.fill(0);
+    const other = await registerPasskey({ rpName: 'Vault tests', userName: 'Another key' });
+    const refused = await unlockPasskeyRootKey({ ...key, credentialId: other }).then(() => 'unlocked', (err) => err.message);
+    return {
+      key, signature, createSeconds, signSeconds, same, refused,
+      valid: await signer.verify(key.publicKey, message, signature),
     };
   } finally {
     signer.close();
@@ -236,35 +256,73 @@ window.check = async ({ secretKey, publicKey, cache, message }) => {
 };
 window.loaded = true;
 </script>`;
-      const server = await serveSdk(page);
-      const browser = await openPage(server.url);
-      try {
-        await browser.until('window.loaded === true');
-        const args = { secretKey: keys.secretKey, publicKey: keys.publicKey, cache: keys.cache, message: ownerDigest };
-        const result = await browser.evaluate<{
-          signature: Hex;
-          signSeconds: number;
-          cacheSeconds: number;
-          rebuilt: Hex;
-          workers: number;
-          valid: boolean;
-          isolated: boolean;
-          sharedMemory: string;
-          agent: string;
-        }>(`window.check(${JSON.stringify(args)})`);
-        const chrome = /(?:HeadlessChrome|Chrome)\/([\d.]+)/.exec(result.agent)?.[1];
-        console.log(
-          `# Chrome ${chrome}, ${result.workers} Web Workers: signature ${result.signSeconds.toFixed(1)} s, tree cache ${result.cacheSeconds.toFixed(1)} s`,
-        );
-        assert.equal(result.signature, fixture.pqOwner.signature, 'the native signer’s PQOwner vector');
-        assert.equal(result.rebuilt, keys.cache);
-        assert.ok(result.valid);
-        assert.equal(result.isolated, false);
-        assert.equal(result.sharedMemory, 'undefined', 'no SharedArrayBuffer on this page, and none needed');
-      } finally {
-        await browser.close();
-        await server.close();
-      }
+    let server: Awaited<ReturnType<typeof serveSdk>>;
+    let browser: Awaited<ReturnType<typeof openPage>>;
+    before(async () => {
+      server = await serveSdk(page);
+      browser = await openPage(server.url);
+      await browser.until('window.loaded === true');
+    });
+    after(async () => {
+      await browser?.close();
+      await server?.close();
+    });
+
+    test('signs the PQOwner vector without cross-origin isolation', async () => {
+      const args = { secretKey: keys.secretKey, publicKey: keys.publicKey, cache: keys.cache, message: ownerDigest };
+      const result = await browser.evaluate<{
+        signature: Hex;
+        signSeconds: number;
+        workers: number;
+        valid: boolean;
+        isolated: boolean;
+        sharedMemory: string;
+        agent: string;
+      }>(`window.check(${JSON.stringify(args)})`);
+      const chrome = /(?:HeadlessChrome|Chrome)\/([\d.]+)/.exec(result.agent)?.[1];
+      console.log(`# Chrome ${chrome}, ${result.workers} Web Workers: signature ${result.signSeconds.toFixed(1)} s`);
+      assert.equal(result.signature, fixture.pqOwner.signature, 'the native signer’s PQOwner vector');
+      assert.ok(result.valid);
+      assert.equal(result.isolated, false);
+      assert.equal(result.sharedMemory, 'undefined', 'no SharedArrayBuffer on this page, and none needed');
+    });
+
+    test('keeps a root key in a passkey: derived through PRF, never stored', async () => {
+      await browser.send('WebAuthn.enable', { enableUI: false });
+      await browser.send('WebAuthn.addVirtualAuthenticator', {
+        options: {
+          protocol: 'ctap2',
+          ctap2Version: 'ctap2_1',
+          transport: 'internal',
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
+          hasPrf: true,
+        },
+      });
+      const message = keccak256(toBytes('pay the auditors'));
+      const result = await browser.evaluate<{
+        key: { credentialId: Hex; rpId: string; publicKey: Hex; cache: Hex };
+        signature: Hex;
+        createSeconds: number;
+        signSeconds: number;
+        same: boolean;
+        refused: string;
+        valid: boolean;
+      }>(`window.passkey(${JSON.stringify(message)})`);
+      console.log(
+        `# passkey root key: created in ${result.createSeconds.toFixed(1)} s, unlocked and signed in ${result.signSeconds.toFixed(1)} s`,
+      );
+      assert.equal(result.key.rpId, 'localhost');
+      assert.equal(size(result.key.publicKey), 32);
+      assert.equal(size(result.key.cache), COMPACT_PQ_CACHE_BYTES);
+      assert.deepEqual(Object.keys(result.key).sort(), ['cache', 'credentialId', 'publicKey', 'rpId'], 'nothing secret is kept');
+      assert.ok(result.valid, 'the passkey key signs');
+      assert.ok(result.same, 'the passkey derives the same key every time');
+      assert.equal(result.refused, 'this passkey does not hold this root key');
+      // The signature verifies in Node too, against the public key the page kept.
+      assert.ok(await signer.verify(result.key.publicKey, message, result.signature));
     });
   });
 });

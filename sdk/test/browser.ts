@@ -28,7 +28,7 @@ export const chromePath: string | undefined = process.env.SDK_SKIP_BROWSER
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Serves `page` at /, and the SDK's src/ (types stripped) and wasm/ folders. */
+/** Serves `page` at /, and the SDK's src/ (types stripped) and wasm/ folders, on http://localhost (WebAuthn takes no IP). */
 export async function serveSdk(page: string): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
@@ -51,7 +51,7 @@ export async function serveSdk(page: string): Promise<{ url: string; close(): Pr
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
+    url: `http://localhost:${(server.address() as AddressInfo).port}/`,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }
@@ -110,6 +110,8 @@ class DevTools {
 export interface Page {
   /** Evaluates an expression in the page, awaiting a promise, and returns its value as JSON. */
   evaluate<T>(expression: string): Promise<T>;
+  /** Sends a DevTools protocol command to the page, such as WebAuthn.addVirtualAuthenticator. */
+  send(method: string, params?: object): Promise<Json>;
   /** Waits until `expression` is true, reporting the page's uncaught errors on timeout. */
   until(expression: string, timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
@@ -177,6 +179,7 @@ export async function openPage(url: string): Promise<Page> {
     };
     return {
       evaluate,
+      send: (method, params = {}) => connection.send(method, params, sessionId),
       async until(expression, timeoutMs = 20_000) {
         for (const deadline = Date.now() + timeoutMs; !(await evaluate<boolean>(expression)); await sleep(100)) {
           if (Date.now() > deadline) throw new Error(`the page never got to \`${expression}\`: ${errors.join('; ') || 'no error'}`);

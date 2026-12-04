@@ -69,6 +69,17 @@ const { publicKey, secretKey, cache } = await signer.generateKeyPair(); // the c
 const signature = await signer.sign(secretKey, pqOwnerDigest({ chainId, pqOwner, hash }), { cache });
 ```
 
+In a browser the root key can live in a passkey instead: the WebAuthn PRF extension gives the passkey's secret
+bytes, from which the seed is derived each time the key signs, behind the user's biometric or PIN. Nothing secret
+is stored; the public key and the tree cache are.
+
+```ts
+const key = await createPasskeyRootKey(signer, { rpName: 'Treasury', userName: 'Root key' }); // public: store it
+const rootKey = await unlockPasskeyRootKey(key); // the passkey asks the user, then the seed is derived again
+const signature = await signer.sign(rootKey, digest, { cache: key.cache });
+rootKey.fill(0);
+```
+
 ## Repository layout
 
 ```
@@ -85,6 +96,7 @@ sdk/                        TypeScript SDK (viem + noble-post-quantum)
   src/pq.ts                 key generation, signing, PQOwner digests
   src/compact/              the compact set in WebAssembly, spread over Web Workers or worker threads
   src/pocket.ts             read a pocket on chain; a guard that makes an x402 client budget-aware
+  src/passkey.ts            a root key held by a passkey (WebAuthn PRF): nothing secret is stored
   wasm/                     the signer module, built from tools/slh-dsa/wasm by scripts/build-wasm.ts
   src/safe.ts               Safe signature packing (ECDSA + contract signatures)
   src/messages.ts           EIP-712 digests for freezing and the escape hatch
@@ -133,12 +145,12 @@ git clone --recursive <repo-url> capweir && cd capweir
 1. Compact set: track SP 800-230 to its final version (the verifier, ~150k gas, the Rust signer and the SDK's
    WebAssembly signer on Web Workers, about 4 s per signature on a 10-core laptop, are done).
 2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
-3. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.
+3. Root-key UX: an offline signing app around `tools/slh-dsa`, hardware and HSM signing.
 4. EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation).
 5. External audit.
 
 Done since the first prototype: the keeper ([`keeper/`](keeper/README.md)), the compact set's WebAssembly signer,
-PQGuard for multisigs with several ECDSA owners, and x402 helpers: `createPocketPaymentGuard` plugs into a stock
+PQGuard for multisigs with several ECDSA owners, a root key held by a passkey, and x402 helpers: `createPocketPaymentGuard` plugs into a stock
 x402 client's policy and hooks, so an agent signs no payment its pocket cannot or should not make (wrong chain or
 token, above a per-payment limit, to a payee outside an allowlist, frozen, or short, optionally waiting for the
 keeper's refill).

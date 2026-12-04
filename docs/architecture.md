@@ -140,6 +140,11 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   at most a window's cap and the escape hatch needs the PQ key. Until the escape hatch names a PQOwner the guard
   lets transactions through rather than lock the Safe, and the keeper warns while ECDSA owners can meet the
   threshold on their own, or while a fallback handler or another module acts around the guard.
+- **Passkey root keys.** `createPasskeyRootKey` derives the root key from a passkey's PRF output, a symmetric
+  secret that quantum computers do not break, so nothing secret is stored. A synced passkey shares that secret with
+  its sync provider, and a roaming authenticator sends the PRF output over a link protected by ECDH P-256, which a
+  quantum attacker who recorded it could open; a platform authenticator keeps it on the device. Losing the passkey
+  loses the key: keep the seed backed up offline for a vault's root.
 - **One PQ key for liveness.** With PQGuard every Safe transaction needs the PQ key, and so does the escape hatch.
   Losing the key, or a verifier that stops working, leaves the vault with what is already in its pockets; keep the
   PQ key backed up as carefully as the funds. The guard accepts only the escape hatch's PQOwner, not a backup one.

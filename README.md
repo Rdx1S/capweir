@@ -34,6 +34,12 @@ The rule behind the authority model: **removing power takes one key, adding powe
    freeze: any guardian (ECDSA tx or PQ signature via relayer)    unfreeze / configure: Safe tx (both keys)
 ```
 
+## Demo
+
+[`demo/`](demo/README.md) runs the whole story on Base Sepolia, or on a local fork with no funds. An agent pays
+for data over x402 with a stock client, runs out of its window budget, gets topped up in the next window, and then
+the owner freezes everything with the post-quantum key alone.
+
 ## Measured gas
 
 Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra).
@@ -63,6 +69,7 @@ sdk/                        TypeScript SDK (viem + noble-post-quantum)
   src/messages.ts           EIP-712 digests for freezing and the escape hatch
   scripts/ffi.ts            bridge used by Foundry tests (vm.ffi)
   scripts/gen-fixtures.ts   known-answer vectors for the verifier
+demo/                       x402 demo on Base Sepolia (live) or a local fork
 docs/architecture.md        design, threat model, limitations
 ```
 

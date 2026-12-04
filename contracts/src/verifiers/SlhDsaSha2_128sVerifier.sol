@@ -53,8 +53,11 @@ contract SlhDsaSha2_128sVerifier is IPQVerifier {
 
         // H_msg with M' = toByte(0, 1) || toByte(|ctx| = 0, 1) || message.
         bytes32 r = bytes32(sig[0:16]);
+        // n-byte values live in the high 16 bytes of each word, so bytes16(...) drops only zero padding.
+        // forge-lint: disable-next-line(unsafe-typecast)
         bytes32 inner = sha256(abi.encodePacked(bytes16(r), bytes16(pkSeed), bytes16(pkRoot), uint16(0), message));
         // MGF1 needs one SHA-256 block for m = 30 bytes; the last two output bytes are ignored below.
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 digest = uint256(sha256(abi.encodePacked(bytes16(r), bytes16(pkSeed), inner, uint32(0))));
 
         // digest bytes [0, 21) = md (k * a = 168 bits), [21, 28) = idx_tree, [28, 30) = idx_leaf.
@@ -82,6 +85,9 @@ contract SlhDsaSha2_128sVerifier is IPQVerifier {
         }
         return node == pkRoot;
     }
+
+    // A failed SHA-256 precompile call must abort verification, so the hash loops below revert.
+    // forge-lint: disable-start(require-revert-in-loop)
 
     // ---------------------------------------------------------------------------------------------------------
     // FORS (FIPS 205, Algorithm 17)
@@ -222,6 +228,8 @@ contract SlhDsaSha2_128sVerifier is IPQVerifier {
             }
         }
     }
+
+    // forge-lint: disable-end(require-revert-in-loop)
 
     // ---------------------------------------------------------------------------------------------------------
     // Tweakable hashes over the SHA-256 precompile

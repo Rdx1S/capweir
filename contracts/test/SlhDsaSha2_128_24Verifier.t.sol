@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {PQOwner} from "../src/PQOwner.sol";
+import {SlhDsaSha2_128_24Verifier} from "../src/verifiers/SlhDsaSha2_128_24Verifier.sol";
+
+/// @notice Known-answer tests for the SP 800-230 (draft) parameter set. noble-post-quantum supports only w = 16, so the
+///         vectors come from tools/slh-dsa, which sdk/scripts/gen-fixtures-128-24.ts first checks byte for byte
+///         against noble on SLH-DSA-SHA2-128s.
+contract SlhDsaSha2_128_24VerifierTest is Test {
+    uint256 internal constant VECTORS = 4;
+    uint256 internal constant SIG_BYTES = 3856;
+
+    SlhDsaSha2_128_24Verifier internal verifier;
+    string internal json;
+
+    function setUp() public {
+        verifier = new SlhDsaSha2_128_24Verifier();
+        json = vm.readFile("test/fixtures/slh-dsa-sha2-128-24.json");
+    }
+
+    function _vector(uint256 i) internal view returns (bytes memory pk, bytes32 message, bytes memory sig) {
+        string memory path = string.concat(".vectors[", vm.toString(i), "]");
+        pk = vm.parseJsonBytes(json, string.concat(path, ".publicKey"));
+        message = vm.parseJsonBytes32(json, string.concat(path, ".message"));
+        sig = vm.parseJsonBytes(json, string.concat(path, ".signature"));
+    }
+
+    function test_scheme() public view {
+        assertEq(verifier.scheme(), keccak256("SLH-DSA-SHA2-128-24"));
+    }
+
+    function test_acceptsKnownAnswerVectors() public view {
+        for (uint256 i; i < VECTORS; ++i) {
+            (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);
+            assertEq(sig.length, SIG_BYTES);
+            assertTrue(verifier.verify(pk, message, sig), string.concat("vector ", vm.toString(i)));
+        }
+    }
+
+    function test_rejectsWrongMessage() public view {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(0);
+        assertFalse(verifier.verify(pk, message ^ bytes32(uint256(1)), sig));
+    }
+
+    function test_rejectsWrongPublicKey() public view {
+        (, bytes32 message, bytes memory sig) = _vector(0);
+        (bytes memory otherPk,,) = _vector(2); // vectors 2 and 3 use the second key
+        assertFalse(verifier.verify(otherPk, message, sig));
+    }
+
+    function test_rejectsSignatureForAnotherMessageOfTheSameKey() public view {
+        (bytes memory pk, bytes32 message,) = _vector(0);
+        (,, bytes memory otherSig) = _vector(1);
+        assertFalse(verifier.verify(pk, message, otherSig));
+    }
+
+    function test_rejectsMalformedLengths() public view {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(0);
+        assertFalse(verifier.verify(pk, message, new bytes(SIG_BYTES - 1)));
+        assertFalse(verifier.verify(pk, message, bytes.concat(sig, hex"00")));
+        assertFalse(verifier.verify(pk, message, new bytes(7856))); // an SLH-DSA-SHA2-128s-sized signature
+        assertFalse(verifier.verify(new bytes(31), message, sig));
+        assertFalse(verifier.verify(new bytes(33), message, sig));
+        assertFalse(verifier.verify(pk, message, ""));
+    }
+
+    /// @dev Every byte of an SLH-DSA signature feeds a hash chain that ends in PK.root, so any flipped bit
+    ///      (in R, FORS secrets, FORS paths, WOTS chains or the XMSS path) must invalidate it.
+    function testFuzz_rejectsAnySingleBitFlip(uint256 position, uint8 vectorIndex) public view {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(vectorIndex % VECTORS);
+        position = bound(position, 0, SIG_BYTES * 8 - 1);
+        sig[position / 8] = sig[position / 8] ^ bytes1(uint8(1 << (position % 8)));
+        assertFalse(verifier.verify(pk, message, sig));
+    }
+
+    function test_rejectsFlipsInEverySection() public view {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(2);
+        // R, first FORS secret, a FORS auth node, last FORS auth node, first WOTS chain, last WOTS chain,
+        // first XMSS auth node, last byte.
+        uint256[8] memory offsets = [uint256(0), 16, 100, 2415, 2416, 2416 + 1087, 2416 + 1088, SIG_BYTES - 1];
+        for (uint256 i; i < offsets.length; ++i) {
+            bytes memory tampered = bytes.concat(sig);
+            tampered[offsets[i]] = tampered[offsets[i]] ^ 0x80;
+            assertFalse(verifier.verify(pk, message, tampered), string.concat("offset ", vm.toString(offsets[i])));
+        }
+    }
+
+    /// @dev The fixture signs PQOwner.digest(hash) for an owner at a fixed address on chain 31337, so the test places
+    ///      the owner's runtime code (immutables included) at that address.
+    function test_pqOwnerAcceptsCompactSignatures() public {
+        address at = vm.parseJsonAddress(json, ".pqOwner.address");
+        bytes32 publicKey = vm.parseJsonBytes32(json, ".pqOwner.publicKey");
+        bytes32 hash = vm.parseJsonBytes32(json, ".pqOwner.hash");
+        bytes memory sig = vm.parseJsonBytes(json, ".pqOwner.signature");
+        assertEq(block.chainid, vm.parseJsonUint(json, ".pqOwner.chainId"));
+
+        vm.etch(at, address(new PQOwner(verifier, publicKey)).code);
+        PQOwner owner = PQOwner(at);
+        assertEq(owner.isValidSignature(hash, sig), bytes4(0x1626ba7e));
+        assertEq(owner.isValidSignature(hash ^ bytes32(uint256(1)), sig), bytes4(0xffffffff));
+    }
+
+    function test_gas_verify() public {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(0);
+        uint256 before = gasleft();
+        bool ok = verifier.verify(pk, message, sig);
+        uint256 used = before - gasleft();
+        assertTrue(ok);
+        emit log_named_uint("SLH-DSA-SHA2-128-24 verify (execution gas)", used);
+    }
+}

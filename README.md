@@ -15,7 +15,7 @@ agent treasury:
 
 | Piece | What it gives you |
 |---|---|
-| **Hybrid root** (`PQOwner` + `SlhDsaSha2_128sVerifier`) | Every Safe transaction needs a hardware-wallet ECDSA signature **and** a NIST FIPS 205 SLH-DSA signature verified on-chain. A classical attacker must steal both keys; a quantum attacker who derives the ECDSA key still cannot move funds. |
+| **Hybrid root** (`PQOwner` + an SLH-DSA verifier) | Every Safe transaction needs a hardware-wallet ECDSA signature **and** a NIST FIPS 205 SLH-DSA signature verified on-chain. A classical attacker must steal both keys; a quantum attacker who derives the ECDSA key still cannot move funds. Two parameter sets: standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which caps a key at 2^24 signatures. |
 | **Pockets** (`PocketModule`) | Each agent spends from its own hot wallet, which the vault tops up to at most `cap`, by at most `cap` per window. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent loses at most its pocket. |
 | **One-key brakes** | Any guardian can freeze every pocket: an ECDSA key directly, or the post-quantum key through a signed message any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full hybrid threshold. |
 | **Escape hatch** (`EscapeHatchModule`) | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. The Safe keeps its address and positions. Cancelling needs both keys. |
@@ -26,7 +26,7 @@ The rule behind the authority model: **removing power takes one key, adding powe
 ```
                  ┌──────────── Safe (threshold 2) ────────────┐
  Ledger (ECDSA) ─┤ owner                                      │
- PQ key (SLH-DSA)┤ owner = PQOwner ──► SlhDsaSha2_128sVerifier │
+ PQ key (SLH-DSA)┤ owner = PQOwner ──► SLH-DSA verifier        │
                  │                                            │
                  │ modules: PocketModule ── refill ≤ cap/window ──► agent hot wallet ──► x402 / DeFi
                  │          EscapeHatchModule (PQ-only, timelocked)
@@ -44,20 +44,23 @@ the owner freezes everything with the post-quantum key alone.
 
 Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra).
 
-| Operation | Gas |
-|---|---|
-| SLH-DSA-SHA2-128s verification (7,856-byte signature) | ~800k |
-| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.04M, plus ~8 KB of calldata |
-| Pocket refill (ERC-20, first top-up) | ~106k |
+| Operation | SLH-DSA-SHA2-128s | SLH-DSA-SHA2-128-24 (SP 800-230 draft) |
+|---|---|---|
+| Signature verification | ~800k (7,856-byte signature) | ~150k (3,856-byte signature) |
+| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.04M, plus ~8 KB of calldata | ~331k, plus ~4 KB of calldata |
+| Pocket refill (ERC-20, first top-up) | ~106k | ~106k |
 
-Root operations are rare by design (setting budgets, freezing, migrating), so this is affordable on L1 and
-negligible on L2s. The roadmap brings verification to ~150k with a limited-signature parameter set.
+Root operations are rare by design (setting budgets, freezing, migrating), so even the standard set is affordable on
+L1 and negligible on L2s. The compact set cuts a root transaction by two thirds. In exchange, a key must never
+sign more than 2^24 messages, and signing is slower: about 4 s for a key and 5 s per signature on a laptop, with the
+Rust signer in [`tools/slh-dsa`](tools/slh-dsa/README.md).
 
 ## Repository layout
 
 ```
 contracts/                  Foundry project
-  src/verifiers/            SlhDsaSha2_128sVerifier: FIPS 205 verification over the SHA-256 precompile
+  src/verifiers/            SLH-DSA verification over the SHA-256 precompile: SlhDsaSha2_128sVerifier (FIPS 205)
+                            and SlhDsaSha2_128_24Verifier (SP 800-230 draft)
   src/PQOwner.sol           ERC-1271 post-quantum co-signer for Safe (both 1271 forms)
   src/PocketModule.sol      agent budgets, guardians, freezing
   src/EscapeHatchModule.sol timelocked migration to PQ-only ownership
@@ -68,7 +71,9 @@ sdk/                        TypeScript SDK (viem + noble-post-quantum)
   src/safe.ts               Safe signature packing (ECDSA + contract signatures)
   src/messages.ts           EIP-712 digests for freezing and the escape hatch
   scripts/ffi.ts            bridge used by Foundry tests (vm.ffi)
-  scripts/gen-fixtures.ts   known-answer vectors for the verifier
+  scripts/gen-fixtures.ts   known-answer vectors for the 128s verifier (noble)
+  scripts/gen-fixtures-128-24.ts  vectors for the compact verifier (Rust signer, checked against noble on 128s)
+tools/slh-dsa/              Rust FIPS 205 signer for both parameter sets, multi-threaded
 demo/                       x402 demo on Base Sepolia (live) or a local fork
 docs/architecture.md        design, threat model, limitations
 ```
@@ -80,20 +85,25 @@ Requirements: [Foundry](https://getfoundry.sh) 1.x and Node.js 22.18 or newer (t
 ```sh
 git clone --recursive <repo-url> capweir && cd capweir
 (cd sdk && npm install && npm test)
-(cd contracts && forge test)   # signs with real SLH-DSA keys through the SDK (ffi)
+(cd tools/slh-dsa && cargo build --release)   # optional: the compact-set Safe test, skipped without it
+(cd contracts && forge test)   # signs with real SLH-DSA keys through the SDK and the Rust signer (ffi)
 ```
 
 ## How the verifier is checked
 
 - Known-answer vectors from an independent FIPS 205 implementation (noble-post-quantum), see
   `contracts/test/fixtures`.
+- noble supports only w = 16, so the compact set's vectors come from `tools/slh-dsa`. Both parameter sets run the
+  same Rust code, and on SLH-DSA-SHA2-128s it matches noble byte for byte: same keys, identical deterministic
+  signatures, and each side accepts the other's randomized signatures.
 - Fuzzing: flipping any single bit of a signature must make it invalid.
 - End-to-end: real Safe v1.4.1 transactions signed by an ECDSA key and an SLH-DSA key; the SDK's encodings are
   cross-checked against Solidity through `vm.ffi`.
 
 ## Roadmap
 
-1. Compact verifier: NIST SP 800-230 limited-signature parameter set (SLH-DSA-SHA2-128-24, ~150k gas).
+1. Compact set in the SDK: a WASM build of `tools/slh-dsa` so apps can sign SLH-DSA-SHA2-128-24, tracking SP 800-230
+   to its final version (the verifier is done: ~150k gas).
 2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
 3. x402 client helpers and a pocket keeper/monitor (refills, alerts on `Initiated` and `SafeFrozen`).
 4. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.

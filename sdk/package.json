@@ -13,7 +13,8 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "fixtures": "node scripts/gen-fixtures.ts"
+    "fixtures": "node scripts/gen-fixtures.ts",
+    "fixtures:128-24": "node scripts/gen-fixtures-128-24.ts"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",

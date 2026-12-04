@@ -1,0 +1,18 @@
+[package]
+name = "slh-dsa-tool"
+version = "0.1.0"
+edition = "2021"
+description = "FIPS 205 SLH-DSA signer for SLH-DSA-SHA2-128s and the NIST SP 800-230 (draft) set SLH-DSA-SHA2-128-24"
+publish = false
+
+[[bin]]
+name = "slhdsa"
+path = "src/main.rs"
+
+[dependencies]
+rayon = "1.10"
+sha2 = { version = "0.10", features = ["compress", "asm"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

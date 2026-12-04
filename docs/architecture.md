@@ -8,15 +8,23 @@
 
 ## Components
 
-### SlhDsaSha2_128sVerifier
+### SLH-DSA verifiers
 
-Pure-mode SLH-DSA-SHA2-128s (FIPS 205) with an empty context over a 32-byte message:
-`M' = 0x00 || 0x00 || message`. Public key 32 bytes, signature 7,856 bytes. All tweakable hashes go through the
-SHA-256 precompile. The scheme is hash-based only, the most conservative post-quantum assumption available, and the
-standard parameter set means keys can come from any FIPS 205 implementation, including HSMs that support SLH-DSA.
+Both verify pure-mode SLH-DSA with an empty context over a 32-byte message, `M' = 0x00 || 0x00 || message`, with
+every tweakable hash on the SHA-256 precompile. The scheme is hash-based only, the most conservative post-quantum
+assumption available. Public keys are 32 bytes in both sets.
 
-Owners depend on the `IPQVerifier` interface only, so a cheaper parameter set (SP 800-230) or leanSPHINCS can be
-added later without touching account logic.
+| | `SlhDsaSha2_128sVerifier` | `SlhDsaSha2_128_24Verifier` |
+|---|---|---|
+| Standard | FIPS 205 | NIST SP 800-230, initial public draft (April 2026) |
+| Parameters | h = 63, d = 7, a = 12, k = 14, w = 16 | h = 22, d = 1, a = 24, k = 6, w = 4 |
+| Signatures per key | 2^64 (unlimited in practice) | at most 2^24 |
+| Signature | 7,856 bytes | 3,856 bytes |
+| Verification | ~800k gas | ~150k gas |
+| Signing | ~1 s in JavaScript (noble), any FIPS 205 implementation or HSM | ~4 s per key, ~5 s per signature (Rust, 10 cores) |
+
+Owners depend on the `IPQVerifier` interface only, so leanSPHINCS or the final SP 800-230 sets can be added
+without touching account logic.
 
 ### PQOwner
 
@@ -69,9 +77,11 @@ the owner sees `Initiated` (monitoring is part of the product), cancels with bot
   (EIP-8288 motivation), more than verifying the signature directly. A SNARK wrapper (Groth16, KZG) is small but
   breaks under a quantum computer, which defeats the purpose. Aggregation only pays off at mempool scale; EIP-8288
   will provide it at the protocol level.
-- **Standard parameters first.** FIPS 205 128s costs more gas than limited-signature sets, but it is standardized,
-  has no signature-count limit and works with existing signers and HSMs. Compact sets come next behind the same
-  interface.
+- **Two parameter sets behind one interface.** FIPS 205 128s is standardized, has no practical signature limit and
+  works with existing signers and HSMs. The SP 800-230 draft set cuts a root transaction from ~1.04M to ~331k gas
+  and halves calldata, for a hard limit of 2^24 signatures per key and slower signing. A vault root signs a few
+  times a day at most: 2^24 signatures last 46 years at 1,000 a day and about 4,600 years at 10 a day. The set fits
+  roots that sign rarely and never fits keys that sign per payment.
 - **Asymmetric authority.** Reducing power (freezing) takes one key; increasing it (configuring, unfreezing) takes
   both.
 
@@ -84,6 +94,11 @@ the owner sees `Initiated` (monitoring is part of the product), cancels with bot
   boundary. A token bucket would smooth this.
 - **Hot keys are classical.** Agent pocket keys are ordinary keys; the loss is bounded by the pocket, not prevented.
 - **L2 posture.** On an L2 the vault is only as post-quantum as the L2's proof system and admin keys.
-- **Signer ergonomics.** SLH-DSA signing takes about a second in JavaScript and signatures are 7.9 KB. Hardware
-  wallets do not sign SLH-DSA Ethereum transactions yet, so the PQ key should live offline and be used rarely.
+- **Signer ergonomics.** SLH-DSA-SHA2-128s signing takes about a second in JavaScript and signatures are 7.9 KB.
+  The compact set has no JavaScript signer yet (noble supports only w = 16): `tools/slh-dsa` signs in about 5 s on a
+  laptop, and a WASM build for the SDK is on the roadmap. Hardware wallets do not sign SLH-DSA Ethereum transactions
+  yet, so the PQ key should live offline and be used rarely.
+- **Draft parameters.** SP 800-230 is an initial public draft; the compact set may change before it is final, and a
+  vault would then move to a new PQOwner through the Safe. Nothing enforces the 2^24 limit on chain: the signer
+  must count.
 - **Not audited.**

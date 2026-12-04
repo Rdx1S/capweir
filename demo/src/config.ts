@@ -16,6 +16,8 @@ export const RPC_URL =
 
 export const FACILITATOR_URL = process.env.FACILITATOR_URL ?? 'https://x402.org/facilitator';
 export const EXPLORER = 'https://sepolia.basescan.org';
+/** Free Base Sepolia ETH and USDC for the relayer: 0.0001 ETH or 1 USDC per claim. */
+export const FAUCET_URL = 'https://portal.cdp.coinbase.com/onchain-tools/faucet';
 
 export const chain: Chain = { ...baseSepolia, rpcUrls: { default: { http: [RPC_URL] } } };
 
@@ -25,6 +27,8 @@ export const USDC: Address = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 export const USDC_BALANCES_SLOT = 9n;
 export const SAFE_L2_SINGLETON: Address = '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762'; // Safe v1.4.1 (L2)
 export const SAFE_PROXY_FACTORY: Address = '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67'; // v1.4.1
+/** OP Stack predeploy that prices the L1 data fee of a transaction. */
+export const GAS_PRICE_ORACLE: Address = '0x420000000000000000000000000000000000000F';
 
 // Demo economics. USDC has 6 decimals.
 export const PRICE = '$0.01';
@@ -34,3 +38,8 @@ export const POCKET_PERIOD = Number(process.env.POCKET_PERIOD ?? (MODE === 'live
 export const VAULT_FUNDING = 500_000n; // keep $0.50 in the vault
 export const ESCAPE_DELAY = 86_400; // EscapeHatchModule.MIN_DELAY
 export const SERVER_PORT = Number(process.env.DEMO_PORT ?? 4402);
+
+// What a first live run sends from the relayer, measured on a fork: 5 deploys, the Safe and the demo transactions
+// (6.26M gas, 34 KB of calldata). Later runs reuse the contracts and need about half; the facilitator pays for x402.
+export const RUN_GAS = 6_500_000n;
+export const RUN_CALLDATA_BYTES = 36_000n;

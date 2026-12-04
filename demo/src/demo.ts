@@ -2,9 +2,20 @@
 import { type Hex, encodeFunctionData, erc20Abi, formatEther } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { abis } from './artifacts.ts';
-import { addressLink, chainTime, fundOnFork, mineOnFork, publicClient, txLink, usdcBalance, walletFor } from './chain.ts';
+import {
+  addressLink,
+  chainTime,
+  fundOnFork,
+  mineOnFork,
+  publicClient,
+  runCost,
+  txLink,
+  usdcBalance,
+  walletFor,
+} from './chain.ts';
 import {
   FACILITATOR_URL,
+  FAUCET_URL,
   MODE,
   NETWORK,
   POCKET_CAP,
@@ -37,9 +48,12 @@ async function main(): Promise<void> {
   if (MODE === 'local') {
     await fundOnFork(relayer.address, 10n ** 19n, 10_000_000n);
   } else {
-    const eth = await publicClient.getBalance({ address: relayer.address });
-    if (eth < 2_000_000_000_000_000n) {
-      throw new Error(`relayer ${relayer.address} needs Base Sepolia ETH for gas (has ${formatEther(eth)} ETH)`);
+    const [eth, needed] = await Promise.all([publicClient.getBalance({ address: relayer.address }), runCost()]);
+    if (eth < needed) {
+      throw new Error(
+        `relayer ${relayer.address} needs about ${formatEther(needed)} Base Sepolia ETH for gas at current fees ` +
+          `(has ${formatEther(eth)}). Test ETH is free: ${FAUCET_URL}`,
+      );
     }
   }
 
@@ -116,7 +130,7 @@ async function fundVault(deployment: Deployment, keys: DemoKeys): Promise<void> 
     if (available < amount) {
       throw new Error(
         `relayer ${relayer.account.address} needs ${usd(amount)} test USDC to fund the vault ` +
-          `(has ${usd(available)}): https://faucet.circle.com (Base Sepolia)`,
+          `(has ${usd(available)}). Test USDC is free: ${FAUCET_URL} or https://faucet.circle.com (Base Sepolia)`,
       );
     }
     const hash = await relayer.writeContract({

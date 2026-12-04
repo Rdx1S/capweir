@@ -9,9 +9,20 @@ import {
   keccak256,
   numberToHex,
   pad,
+  parseAbi,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { EXPLORER, MODE, RPC_URL, USDC, USDC_BALANCES_SLOT, chain } from './config.ts';
+import {
+  EXPLORER,
+  GAS_PRICE_ORACLE,
+  MODE,
+  RPC_URL,
+  RUN_CALLDATA_BYTES,
+  RUN_GAS,
+  USDC,
+  USDC_BALANCES_SLOT,
+  chain,
+} from './config.ts';
 
 export const publicClient = createPublicClient({ chain, transport: http(RPC_URL) });
 
@@ -29,6 +40,22 @@ export function addressLink(address: Address): string {
 
 export async function usdcBalance(account: Address): Promise<bigint> {
   return publicClient.readContract({ address: USDC, abi: erc20Abi, functionName: 'balanceOf', args: [account] });
+}
+
+const gasPriceOracleAbi = parseAbi(['function getL1FeeUpperBound(uint256 unsignedTxSize) view returns (uint256)']);
+
+/** Upper bound for what one demo run costs the relayer at current fees: L2 gas plus L1 data, with a 50% margin. */
+export async function runCost(): Promise<bigint> {
+  const [{ maxFeePerGas }, l1Fee] = await Promise.all([
+    publicClient.estimateFeesPerGas(),
+    publicClient.readContract({
+      address: GAS_PRICE_ORACLE,
+      abi: gasPriceOracleAbi,
+      functionName: 'getL1FeeUpperBound',
+      args: [RUN_CALLDATA_BYTES],
+    }),
+  ]);
+  return ((RUN_GAS * maxFeePerGas + l1Fee) * 3n) / 2n;
 }
 
 export async function chainTime(): Promise<number> {

@@ -46,6 +46,18 @@ needs both signatures. Security is the stronger of the two keys against each att
 | Compromised agent (server breach, prompt injection) | its pocket key | spend the pocket's balance plus `cap` per new window until frozen: up to `2 × cap` at once, then `cap` per period |
 | Compromised keeper | its gas key or its server | stop refills and alerts (liveness only); move nothing beyond what anyone's refill moves |
 
+A treasury multisig adds ECDSA owners, for example three of them and the PQOwner with threshold 3. Without PQGuard
+a quantum attacker who derives the three ECDSA keys meets the threshold; with PQGuard every Safe transaction must
+count the PQOwner's signature among the signatures the Safe checks, so the table above holds for it as well.
+
+### PQGuard
+
+A Safe transaction guard. Safe calls it after checking the first `threshold` signatures; it accepts the
+transaction if one of them is the PQOwner's contract signature (v = 0), which the Safe has just verified through
+ERC-1271. The PQOwner is the one the vault's EscapeHatchModule names, so rotating the key changes one place: after
+each Safe transaction the guard checks that this PQOwner is still an owner, and a rotation must swap the owner and
+repoint the escape hatch in the same batch. Removing the guard is a Safe transaction, so it needs the PQ key too.
+
 ### PocketModule
 
 A pocket is `(agent, token, cap, period)`. `refill` is permissionless and moves
@@ -112,9 +124,12 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
 
 ## Known limitations
 
-- **Multisigs with several ECDSA owners.** If the threshold can be met by ECDSA owners alone, a quantum attacker can
-  meet it and remove the modules. A Safe guard that requires the PQOwner's signature is on the roadmap; the tested
-  setup is one ECDSA key plus one PQOwner.
+- **Multisigs with several ECDSA owners.** If the threshold can be met by ECDSA owners alone, a quantum attacker
+  who derives their keys meets it. PQGuard closes this: install it (VaultSetup does, given its address) and every
+  Safe transaction must count the PQOwner's signature. Module transactions are not guarded, by design: refills move
+  at most a window's cap and the escape hatch needs the PQ key. Until the escape hatch names a PQOwner the guard
+  lets transactions through rather than lock the Safe, and the keeper warns while ECDSA owners can meet the
+  threshold on their own.
 - **Window bursts.** Windows roll from the first refill after expiry, so up to `2 × cap` can leave in a short time
   around a window boundary: what the pocket already holds plus the next window's top-up. This is not a double
   spend, and a token bucket alone would not remove it (a full pocket plus a full bucket is still `2 × cap`). What

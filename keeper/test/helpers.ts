@@ -25,7 +25,7 @@ import {
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
-import { generatePQKeyPair, signForPQOwner } from '../../sdk/src/index.ts';
+import { generatePQKeyPair, packSafeSignatures, signForPQOwner } from '../../sdk/src/index.ts';
 import { type KeeperConfig, parseConfig } from '../src/config.ts';
 
 const OUT = fileURLToPath(new URL('../../contracts/out/', import.meta.url));
@@ -133,6 +133,7 @@ export async function deploy(rpcUrl: string) {
   const pqOwner = await create('PQOwner', [verifier, pqKeys.publicKey]);
   const pocketModule = await create('PocketModule');
   const escapeHatch = await create('EscapeHatchModule');
+  const pqGuard = await create('PQGuard', [escapeHatch]);
   const vaultSetup = await create('VaultSetup');
   const singleton = await create('Safe');
   const factory = await create('SafeProxyFactory');
@@ -150,16 +151,18 @@ export async function deploy(rpcUrl: string) {
     pqOwner,
     pocketModule,
     escapeHatch,
+    pqGuard,
     token,
     send,
 
-    /** A Safe owned by {owner, PQOwner} with threshold 1 (so tests sign with the ECDSA key alone), both modules
+    /** A Safe owned by {owner, PQOwner} with threshold 1 (so tests sign with the ECDSA key alone, which the keeper
+     *  reports as `ecdsa-quorum`), both modules
      *  enabled, the escape hatch armed with a one-day delay and both owners as guardians. */
     async createVault(): Promise<Address> {
       const setupData = encodeFunctionData({
         abi: abis.setup,
         functionName: 'setup',
-        args: [pocketModule, escapeHatch, pqOwner, 86_400, [owner.address, pqOwner]],
+        args: [pocketModule, escapeHatch, pqOwner, 86_400, [owner.address, pqOwner], zeroAddress],
       });
       const initializer = encodeFunctionData({
         abi: abis.safe,
@@ -177,8 +180,8 @@ export async function deploy(rpcUrl: string) {
       return result as Address;
     },
 
-    /** Executes a Safe transaction signed by the ECDSA owner. */
-    async execSafe(safe: Address, to: Address, data: Hex): Promise<Hex> {
+    /** Executes a Safe transaction signed by the ECDSA owner, or with `asPq` by the PQOwner (SLH-DSA). */
+    async execSafe(safe: Address, to: Address, data: Hex, { asPq = false } = {}): Promise<Hex> {
       const nonce = await client.readContract({ address: safe, abi: abis.safe, functionName: 'nonce' });
       const hash = (await client.readContract({
         address: safe,
@@ -186,7 +189,11 @@ export async function deploy(rpcUrl: string) {
         functionName: 'getTransactionHash',
         args: [to, 0n, data, 0, 0n, 0n, 0n, zeroAddress, zeroAddress, nonce],
       })) as Hex;
-      const signature = await owner.sign({ hash });
+      const signature = asPq
+        ? packSafeSignatures([
+            { signer: pqOwner, kind: 'contract', data: signForPQOwner(pqKeys.secretKey, { chainId: foundry.id, pqOwner, hash }) },
+          ])
+        : await owner.sign({ hash });
       const tx = await deployer.writeContract({
         address: safe,
         abi: abis.safe,
@@ -299,6 +306,7 @@ export async function deploy(rpcUrl: string) {
           chainId: foundry.id,
           pocketModule,
           escapeHatch,
+          pqGuard,
           pollSeconds: 5,
           safes: [{ address: safe, label: 'treasury', pockets: ['research-agent'] }],
           ...extra,

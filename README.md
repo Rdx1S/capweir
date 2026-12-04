@@ -19,7 +19,8 @@ agent treasury:
 | **Pockets** (`PocketModule`) | Each agent spends from its own hot wallet, which the vault tops up to at most `cap`, by at most `cap` per window. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent loses at most its pocket. |
 | **One-key brakes** | Any guardian can freeze every pocket: an ECDSA key directly, or the post-quantum key through a signed message any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full hybrid threshold. |
 | **Escape hatch** (`EscapeHatchModule`) | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. The Safe keeps its address and positions. Cancelling needs both keys. |
-| **One-transaction setup** (`VaultSetup`) | The Safe is born with both modules enabled, the escape hatch armed and the guardians registered. |
+| **Multisig guard** (`PQGuard`) | For treasuries with several ECDSA owners: every Safe transaction must count the PQOwner's signature among the signatures the Safe checks, so ECDSA owners alone cannot meet the threshold even with all their keys derived. Rotating the PQ key repoints the escape hatch in the same transaction. |
+| **One-transaction setup** (`VaultSetup`) | The Safe is born with both modules enabled, the escape hatch armed, the guardians registered and, for a multisig, PQGuard installed. |
 | **Keeper** ([`keeper/`](keeper/README.md)) | Tops pockets up as their windows reset; alerts on freezes, escape-hatch starts, budget, owner and module changes, with reminders until a pending migration can run; relays post-quantum signatures after simulating them. It holds a gas key and no authority over funds. |
 
 The rule behind the authority model: **removing power takes one key, adding power takes both.**
@@ -50,6 +51,7 @@ Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra)
 | Signature verification | ~800k (7,856-byte signature) | ~150k (3,856-byte signature) |
 | Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.04M, plus ~8 KB of calldata | ~331k, plus ~4 KB of calldata |
 | Pocket refill (ERC-20, first top-up) | ~106k | ~106k |
+| PQGuard's checks per Safe transaction | ~20k | ~20k |
 
 Root operations are rare by design (setting budgets, freezing, migrating), so even the standard set is affordable on
 L1 and negligible on L2s. The compact set cuts a root transaction by two thirds. In exchange, a key must never
@@ -76,6 +78,7 @@ contracts/                  Foundry project
   src/PQOwner.sol           ERC-1271 post-quantum co-signer for Safe (both 1271 forms)
   src/PocketModule.sol      agent budgets, guardians, freezing
   src/EscapeHatchModule.sol timelocked migration to PQ-only ownership
+  src/PQGuard.sol           keeps the PQ signature mandatory in multisigs with several ECDSA owners
   src/VaultSetup.sol        one-transaction vault configuration (delegatecalled by Safe.setup)
   test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures
 sdk/                        TypeScript SDK (viem + noble-post-quantum)
@@ -132,6 +135,8 @@ git clone --recursive <repo-url> capweir && cd capweir
 2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
 3. x402 client helpers. (The pocket keeper and monitor is in [`keeper/`](keeper/README.md).)
 4. Root-key UX: offline signer (Rust/WASM), passkey-PRF-protected PQ seed, hardware and HSM signing.
-5. Guard for multisigs with several ECDSA owners, so the PQ signature stays mandatory.
-6. EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation).
-7. External audit.
+5. EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation).
+6. External audit.
+
+Done since the first prototype: the keeper ([`keeper/`](keeper/README.md)), the compact set's WebAssembly signer,
+and PQGuard for multisigs with several ECDSA owners.

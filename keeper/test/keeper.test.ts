@@ -6,6 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { type Alert, MemoryNotifier } from '../src/alerts.ts';
 import { Keeper } from '../src/keeper.ts';
 import { startHttpServer } from '../src/server.ts';
+import { statusReport } from '../src/status.ts';
 import { type Chain, deploy, skipChain, startAnvil } from './helpers.ts';
 
 const CAP = parseEther('100');
@@ -51,7 +52,7 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     let report = await keeper.tick();
     assert.deepEqual(report.refills.map((r) => r.amount), [CAP]);
     assert.equal(await chain.balance(agent.address), CAP);
-    assert.deepEqual(kinds(notifier.take()), ['watching']);
+    assert.deepEqual(kinds(notifier.take()), ['watching', 'ecdsa-quorum']);
 
     // A full pocket needs nothing; the keeper's own refill comes back as an event, reported once.
     const sent = await chain.transactionCount(payer.address);
@@ -167,7 +168,7 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     let report = await keeper.tick();
     assert.equal(report.refills.length, 0);
     const first = notifier.take();
-    assert.deepEqual(kinds(first), ['migration-pending', 'pocket-frozen', 'watching']); // history itself is not replayed
+    assert.deepEqual(kinds(first), ['migration-pending', 'pocket-frozen', 'watching', 'ecdsa-quorum']); // history itself is not replayed
     assert.equal(first[0].severity, 'critical');
     const status = await keeper.status();
     assert.deepEqual(status.safes[0].pockets.map((p) => [p.id, p.configured, p.frozen]), [[id, false, true]]);
@@ -187,9 +188,9 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     let report = await keeper.tick();
     assert.equal(report.refills.length, 0);
     let alerts = notifier.take();
-    assert.deepEqual(kinds(alerts), ['watching', 'vault-low', 'refill-failing']);
-    assert.match(alerts[1].message, /the vault holds 50 E20M, less than one window of its pockets' caps \(100 E20M\)/);
-    assert.match(alerts[2].message, /refilling pocket research-agent fails: TransferFailed\(\)\. Does the vault still hold enough E20M\?/);
+    assert.deepEqual(kinds(alerts), ['watching', 'ecdsa-quorum', 'vault-low', 'refill-failing']);
+    assert.match(alerts[2].message, /the vault holds 50 E20M, less than one window of its pockets' caps \(100 E20M\)/);
+    assert.match(alerts[3].message, /refilling pocket research-agent fails: TransferFailed\(\)\. Does the vault still hold enough E20M\?/);
 
     await keeper.tick();
     assert.deepEqual(notifier.take(), []);
@@ -200,6 +201,32 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     alerts = notifier.take();
     assert.deepEqual(kinds(alerts), ['resolved', 'resolved']);
     assert.ok(alerts.every((a) => a.severity === 'info'));
+  });
+
+  test('warns while ECDSA owners can meet the threshold alone, until PQGuard makes the PQ signature mandatory', async () => {
+    const { keeper, notifier, safe } = await setup();
+    await keeper.tick();
+    const [warning] = notifier.take().filter((a) => a.kind === 'ecdsa-quorum');
+    assert.equal(warning.severity, 'warn');
+    assert.match(warning.message, /1 owner besides the PQOwner can meet the threshold of 1 without the post-quantum key/);
+
+    // The owner installs PQGuard: the keeper knows it, and the warning clears.
+    await chain.execSafe(safe, safe, chain.safeCall('setGuard', [chain.pqGuard]));
+    await keeper.tick();
+    let alerts = notifier.take().filter((a) => a.kind !== 'Refilled');
+    assert.deepEqual(kinds(alerts), ['ChangedGuard', 'resolved']);
+    assert.equal(alerts[0].severity, 'warn');
+    assert.match(alerts[0].message, /PQGuard installed: every Safe transaction now needs the post-quantum signature/);
+    assert.match(await statusReport(keeper, await keeper.status()), /guard {9}0x[0-9a-fA-F]{40} \(PQGuard\)/);
+
+    // The ECDSA key alone can no longer transact, so removing the guard takes the post-quantum key.
+    await assert.rejects(chain.execSafe(safe, safe, chain.safeCall('setGuard', ['0x0000000000000000000000000000000000000000'])));
+    await chain.execSafe(safe, safe, chain.safeCall('setGuard', ['0x0000000000000000000000000000000000000000']), { asPq: true });
+    await keeper.tick();
+    alerts = notifier.take().filter((a) => a.kind !== 'Refilled');
+    assert.deepEqual(kinds(alerts), ['ChangedGuard', 'ecdsa-quorum']);
+    assert.equal(alerts[0].severity, 'critical');
+    assert.match(alerts[0].message, /transaction guard removed \(it was PQGuard\)/);
   });
 
   test('reports module and owner changes, and an escape hatch that can no longer run', async () => {
@@ -287,7 +314,7 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     const notifier = new MemoryNotifier();
     const keeper = await Keeper.create(config, { notifier, pollingInterval: 50 });
     await keeper.tick();
-    assert.deepEqual(kinds(notifier.take()), ['migration-pending', 'pocket-frozen', 'watching']);
+    assert.deepEqual(kinds(notifier.take()), ['migration-pending', 'pocket-frozen', 'watching', 'ecdsa-quorum']);
     assert.deepEqual((await keeper.status()).safes[0].pockets.map((p) => p.id), [id]);
   });
 
@@ -304,7 +331,7 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     const restarted = await Keeper.create(both, { notifier, privateKey: payer.key, pollingInterval: 50 });
     await restarted.tick();
     const alerts = notifier.take().filter((a) => a.kind !== 'Refilled');
-    assert.deepEqual(kinds(alerts), ['safe-frozen', 'watching']);
+    assert.deepEqual(kinds(alerts), ['safe-frozen', 'watching', 'ecdsa-quorum']);
     assert.ok(alerts.every((a) => a.safe === second));
   });
 

@@ -47,6 +47,8 @@ export interface KeeperConfig {
   chainId: number;
   pocketModule: Address;
   escapeHatch: Address;
+  /** The PQGuard deployment the vaults use, if any: a guard at this address is Capweir's own, not a stranger's. */
+  pqGuard?: Address;
   /** Block explorer base URL, for links in alerts. */
   explorer?: string;
   /** Symbol of the chain's native coin, for pockets that hold it. */
@@ -247,6 +249,7 @@ const TOP_LEVEL = [
   'chainId',
   'pocketModule',
   'escapeHatch',
+  'pqGuard',
   'explorer',
   'nativeSymbol',
   'pollSeconds',
@@ -288,6 +291,7 @@ export function parseConfig(input: unknown, baseDir: string, env: NodeJS.Process
     chainId: integer(raw.chainId, 'config.chainId', 1),
     pocketModule: address(raw.pocketModule, 'config.pocketModule'),
     escapeHatch: address(raw.escapeHatch, 'config.escapeHatch'),
+    pqGuard: raw.pqGuard === undefined ? undefined : address(raw.pqGuard, 'config.pqGuard'),
     explorer: raw.explorer === undefined ? undefined : url(raw.explorer, 'config.explorer').replace(/\/+$/, ''),
     nativeSymbol: raw.nativeSymbol === undefined ? 'ETH' : string(raw.nativeSymbol, 'config.nativeSymbol'),
     pollSeconds: raw.pollSeconds === undefined ? 10 : integer(raw.pollSeconds, 'config.pollSeconds', 1, 86_400),

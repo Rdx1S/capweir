@@ -1124,14 +1124,22 @@ export class Keeper {
       case 'DisabledModule':
         if (observed) observed.modules = observed.modules.filter((m) => m !== subject);
         return { severity: 'warn', message: `${S}: module ${this.#name(subject, safe, '')} disabled.` };
-      case 'ChangedGuard':
+      case 'ChangedGuard': {
+        const was = observed?.guard;
         if (observed) observed.guard = subject;
+        if (this.#pqGuard(subject)) {
+          return {
+            severity: 'warn',
+            message: `${S}: PQGuard installed: every Safe transaction now needs the post-quantum signature.`,
+          };
+        }
         return {
           severity: 'critical',
           message: removed
-            ? `${S}: transaction guard removed.`
+            ? `${S}: transaction guard removed${was !== undefined && this.#pqGuard(was) ? ' (it was PQGuard)' : ''}.`
             : `${S}: transaction guard set to ${short(subject)}: it can block Safe transactions, such as cancelling a migration.`,
         };
+      }
       case 'ChangedModuleGuard':
         if (observed) observed.moduleGuard = subject;
         return {
@@ -1155,6 +1163,11 @@ export class Keeper {
     return sameAddress(module, this.config.pocketModule) || sameAddress(module, this.config.escapeHatch);
   }
 
+  /** Whether `guard` is the PQGuard deployment named in the config. */
+  #pqGuard(guard: Address): boolean {
+    return this.config.pqGuard !== undefined && sameAddress(guard, this.config.pqGuard);
+  }
+
   /** A readable name for an address that acted on a vault. */
   #name(address: Address, safe: SafeConfig, fallback: string): string {
     if (sameAddress(address, safe.address)) return 'the Safe itself';
@@ -1163,6 +1176,7 @@ export class Keeper {
     if (sameAddress(address, this.address)) return `this keeper (${short(address)})`;
     if (sameAddress(address, this.config.pocketModule)) return `PocketModule (${short(address)})`;
     if (sameAddress(address, this.config.escapeHatch)) return `EscapeHatchModule (${short(address)})`;
+    if (this.#pqGuard(address)) return `PQGuard (${short(address)})`;
     return `${fallback}${short(address)}`;
   }
 
@@ -1231,7 +1245,7 @@ export class Keeper {
         `${S}: module ${short(module)} is enabled besides PocketModule and EscapeHatchModule: it can move the vault's funds without the owners' signatures.`,
       );
     }
-    if (view.guard !== zeroAddress) {
+    if (view.guard !== zeroAddress && !this.#pqGuard(view.guard)) {
       emit('warn', 'guard', `${S}: transaction guard ${short(view.guard)} is set: it can block Safe transactions, such as cancelling a migration.`);
     }
     if (view.moduleGuard !== zeroAddress) {
@@ -1247,10 +1261,11 @@ export class Keeper {
     const hatch =
       this.#hatchProblem(view) === undefined ? `escape hatch armed (delay ${duration(view.hatch.delay)})` : 'escape hatch NOT armed';
     const extras = others.length > 0 ? `; other modules: ${others.map(short).join(', ')}` : '';
+    const guard = this.#pqGuard(view.guard) ? ', PQGuard on' : '';
     emit(
       'info',
       'watching',
-      `Watching ${S} (${short(safe.address)}): ${view.threshold} of ${view.owners.length} owners, ${hatch}, ${view.frozen ? 'pockets FROZEN' : 'not frozen'}; pockets: ${pockets.join(', ') || 'none'}${extras}.`,
+      `Watching ${S} (${short(safe.address)}): ${view.threshold} of ${view.owners.length} owners${guard}, ${hatch}, ${view.frozen ? 'pockets FROZEN' : 'not frozen'}; pockets: ${pockets.join(', ') || 'none'}${extras}.`,
     );
   }
 
@@ -1288,7 +1303,10 @@ export class Keeper {
       emit('warn', 'module-disabled', `${S}: module ${this.#name(module, view.config, '')} is disabled.`);
     }
     const unset = (a: Address) => (a === zeroAddress ? 'unset' : short(a));
-    if (now.guard !== before.guard) emit('critical', 'guard', `${S}: the transaction guard is now ${unset(now.guard)}.`);
+    if (now.guard !== before.guard) {
+      if (this.#pqGuard(now.guard)) emit('warn', 'guard', `${S}: the transaction guard is now PQGuard (${short(now.guard)}).`);
+      else emit('critical', 'guard', `${S}: the transaction guard is now ${unset(now.guard)}.`);
+    }
     if (now.moduleGuard !== before.moduleGuard) emit('critical', 'module-guard', `${S}: the module guard is now ${unset(now.moduleGuard)}.`);
     if (now.fallbackHandler !== before.fallbackHandler) {
       emit('critical', 'fallback-handler', `${S}: the fallback handler is now ${unset(now.fallbackHandler)}.`);
@@ -1350,6 +1368,20 @@ export class Keeper {
       this.#condition(key, active, safe.address, raise, resolved);
     };
 
+    // Owners other than the PQOwner who can meet the threshold on their own: a quantum attacker who derives their
+    // ECDSA keys controls the vault, unless PQGuard makes the post-quantum signature mandatory.
+    const pqOwner = view.hatch.pqOwner;
+    const classical = view.owners.filter((o) => !sameAddress(o, pqOwner)).length;
+    condition(
+      `ecdsa-quorum:${safe.address}`,
+      pqOwner !== zeroAddress && classical >= view.threshold && !this.#pqGuard(view.guard),
+      () => ({
+        severity: 'warn',
+        kind: 'ecdsa-quorum',
+        message: `${S}: ${classical} owner${classical === 1 ? '' : 's'} besides the PQOwner can meet the threshold of ${view.threshold} without the post-quantum key, so a quantum attacker who derives ${classical === 1 ? 'that key' : 'those keys'} controls the vault. Install PQGuard (and name it as pqGuard in this config), or change the owners or the threshold.`,
+      }),
+      () => `${S}: the post-quantum signature is mandatory again.`,
+    );
     const problem = this.#hatchProblem(view);
     condition(
       `hatch-unarmed:${safe.address}`,

@@ -42,7 +42,7 @@ abstract contract HybridVaultBase is SafeTestBase {
         guardians[0] = alice;
         guardians[1] = address(pqOwner);
         bytes memory setupData =
-            abi.encodeCall(VaultSetup.setup, (pockets, hatch, address(pqOwner), ESCAPE_DELAY, guardians));
+            abi.encodeCall(VaultSetup.setup, (pockets, hatch, address(pqOwner), ESCAPE_DELAY, guardians, address(0)));
         safe = _createSafe(owners, 2, address(vaultSetup), setupData);
         vm.deal(address(safe), 10 ether);
     }
@@ -80,7 +80,7 @@ contract HybridVaultTest is HybridVaultBase {
 
     function test_setupHelperRejectsDirectCalls() public {
         vm.expectRevert(VaultSetup.OnlyDelegateCall.selector);
-        vaultSetup.setup(pockets, hatch, address(pqOwner), ESCAPE_DELAY, new address[](0));
+        vaultSetup.setup(pockets, hatch, address(pqOwner), ESCAPE_DELAY, new address[](0), address(0));
     }
 
     function test_transferNeedsEcdsaAndPq() public {

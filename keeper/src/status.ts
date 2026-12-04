@@ -21,7 +21,10 @@ export async function statusReport(keeper: Keeper, snapshot: Snapshot): Promise<
       (m) => !sameAddress(m, keeper.config.pocketModule) && !sameAddress(m, keeper.config.escapeHatch),
     );
     if (others.length > 0) lines.push(`  other modules ${others.join(', ')} (each can move funds without the owners)`);
-    if (view.guard !== zeroAddress) lines.push(`  guard         ${view.guard}`);
+    if (view.guard !== zeroAddress) {
+      const name = keeper.config.pqGuard !== undefined && sameAddress(view.guard, keeper.config.pqGuard) ? ' (PQGuard)' : '';
+      lines.push(`  guard         ${view.guard}${name}`);
+    }
     if (view.moduleGuard !== zeroAddress) lines.push(`  module guard  ${view.moduleGuard}`);
     lines.push(`  fallback      ${view.fallbackHandler === zeroAddress ? 'none' : view.fallbackHandler}`);
     lines.push(

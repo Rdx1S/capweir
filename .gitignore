@@ -19,3 +19,4 @@ node_modules/
 # Demo
 demo/.env
 demo/deployments/local.json
+!.env.example

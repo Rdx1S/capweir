@@ -336,7 +336,9 @@ describe('the pocket payment guard', () => {
     assert.deepEqual(pending.map((p) => [p.amount, p.payTo]), [[10_000n, MERCHANT], [10_000n, MERCHANT]]);
 
     pocket.state.balance = 20_000n;
-    const restarted = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, pending });
+    // Kept as JSON across the restart: bigints written as decimal strings.
+    const saved = JSON.parse(JSON.stringify(pending, (_, value) => (typeof value === 'bigint' ? value.toString() : value)));
+    const restarted = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, pending: saved });
     assert.equal(restarted.held(), 20_000n);
     assert.match(reasonOf(await pay(restarted, requirement())), /with 20000 held back/);
     await assert.rejects(

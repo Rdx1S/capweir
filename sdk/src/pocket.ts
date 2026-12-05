@@ -367,7 +367,8 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
 
   const holds: Hold[] = (options.pending ?? []).map((p) => {
     if (!BYTES32.test(p.nonce)) throw new TypeError(`the pending payment's nonce ${p.nonce} is not 32 bytes`);
-    return { nonce: p.nonce, amount: p.amount, payTo: getAddress(p.payTo), validBefore: p.validBefore };
+    // BigInt() also takes the decimal strings a JSON copy of `pending()` holds.
+    return { nonce: p.nonce, amount: BigInt(p.amount), payTo: getAddress(p.payTo), validBefore: BigInt(p.validBefore) };
   });
   const drop = (hold: Hold | undefined) => {
     const at = hold ? holds.indexOf(hold) : -1;

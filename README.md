@@ -167,5 +167,6 @@ waiting for the keeper's refill), caps outstanding authorizations in all and per
 addresses: `payees` is the stronger limit), and holds each authorization from before it is signed until the chain
 shows it used or it expires. A merchant that keeps a signature or never settles, a hook, an extension, a retry, even
 code that calls the scheme directly: all reach the key through the guard. Code that holds the key itself does not,
-and the pocket's on-chain cap bounds that case. What it holds lives in the guard: keep one guard per agent key, and
-hand `checkpoint()` to the next one across a restart.
+and the pocket's on-chain cap bounds that case. What it holds lives in the guard: keep one guard per agent key, save
+it with `persist` (called before each signature, so a crash loses nothing), and hand that `checkpoint()` to the next
+guard across a restart.

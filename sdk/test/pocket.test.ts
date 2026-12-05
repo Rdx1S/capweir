@@ -387,15 +387,87 @@ describe('the pocket payment guard', () => {
       [{ maxPerPayment: Number.NaN }, /maxPerPayment must be a bigint/],
       [{ payees: ['nowhere'] }, /payees must be a list of addresses/],
       [{ signer: { address: AGENT } }, /signer must be the agent's key/],
+      [{ persist: 'file.json' }, /persist must be a function/],
     ] as const) {
       await assert.rejects(make({ balance: 0n }, options), error);
     }
-    // A token without DOMAIN_SEPARATOR: its domain is not checked (a wrong one only makes an authorization that
-    // cannot settle, held until it expires).
-    const pocket = fakePocket({ balance: 30_000n, noDomain: true });
-    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, signer: agentKey().signer });
-    await guard.signer.signTypedData(authorization(pocket.now(), { domain: { name: 'Fake Coin' } }));
-    assert.equal(guard.held(), 10_000n);
+    // Every authorization is checked against the token's own EIP-712 domain: a token that does not give it, or an
+    // RPC failing to read it, makes no guard rather than one that skips the check.
+    await assert.rejects(make({ balance: 0n, noDomain: true }), /does not answer DOMAIN_SEPARATOR/);
+  });
+
+  test('holds one nonce however it is spelled', async () => {
+    const { guard, pocket, key } = await guarded({ balance: 100_000n, cap: 100_000n });
+    const first = authorization(pocket.now());
+    await guard.signer.signTypedData(first);
+    const shouted = authorization(pocket.now(), { message: { nonce: String(first.message.nonce).toUpperCase().replace('0X', '0x') } });
+    assert.match((await refusal(guard.signer.signTypedData(shouted))).reason, /its nonce is already held/);
+    assert.equal(key.signed.length, 1);
+    assert.equal(guard.checkpoint().pending[0].nonce, String(first.message.nonce).toLowerCase());
+  });
+
+  test('clears every settled authorization in one look, however many it holds', async () => {
+    const { guard, pocket } = await guarded({ balance: 200_000n, cap: 200_000n, used: new Set() }, { maxPendingPerPayee: 64 });
+    const nonces: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      const next = authorization(pocket.now());
+      await guard.signer.signTypedData(next);
+      nonces.push(String(next.message.nonce));
+    }
+    assert.equal(guard.held(), 200_000n);
+    for (const nonce of nonces) pocket.state.used?.add(nonce);
+    await guard.signer.signTypedData(authorization(pocket.now()));
+    assert.equal(guard.held(), 10_000n, 'all twenty cleared, past the reads of eight at a time');
+  });
+
+  test('saves what it holds before the key signs, and signs nothing it could not save', async () => {
+    const events: string[] = [];
+    const saved: unknown[] = [];
+    const key = agentKey();
+    const original = key.signer.signTypedData.bind(key.signer);
+    key.signer.signTypedData = async (typedData) => {
+      events.push('signed');
+      return original(typedData);
+    };
+    let failing = false;
+    const persist = async (checkpoint: unknown) => {
+      if (failing) throw new Error('the disk is full');
+      events.push('saved');
+      saved.push(checkpoint);
+    };
+    const { guard, sign } = await guarded({ balance: 30_000n }, { persist }, key);
+    await sign();
+    assert.deepEqual(events, ['saved', 'signed']);
+    assert.equal((saved[0] as { pending: unknown[] }).pending.length, 1);
+    failing = true;
+    const refused = await refusal(sign());
+    assert.match(refused.reason, /what the guard holds could not be saved: the disk is full/);
+    assert.equal(refused.final, false);
+    assert.equal(guard.held(), 10_000n, 'only the first is held');
+    assert.deepEqual(events, ['saved', 'signed']);
+  });
+
+  test('a restored guard reads no block older than its checkpoint, even from a node behind it', async () => {
+    const pocket = fakePocket({ balance: 30_000n });
+    const reads: bigint[] = [];
+    const behind: PocketReader = {
+      ...pocket.reader,
+      async readContract(args) {
+        if (args.blockNumber !== undefined) reads.push(args.blockNumber);
+        return pocket.reader.readContract(args);
+      },
+    };
+    const checkpoint = {
+      network: NETWORK,
+      pocket: POCKET,
+      agent: AGENT,
+      pending: [],
+      block: { number: 105n, timestamp: pocket.now() }, // the node answers with block 100
+    };
+    const guard = await createPocketPaymentGuard({ client: behind, pocket: POCKET, network: NETWORK, signer: agentKey().signer, checkpoint });
+    await guard.signer.signTypedData(authorization(pocket.now()));
+    assert.ok(reads.length > 0 && reads.every((block) => block === 105n), `reads at ${reads.join(', ')}`);
+    assert.equal(guard.checkpoint().block.number, 105n);
   });
 
   test('keeps only the requirements this pocket may pay, so the client picks one the signer will sign', async () => {
@@ -416,7 +488,7 @@ describe('the pocket payment guard', () => {
     assert.deepEqual(guard.policy(1, [ok]), [ok], 'x402 v1 is left to the signer, which checks what is signed');
   });
 
-  test('reports each payment, whatever the merchant answers, never throws, and counts payments it did not sign', async () => {
+  test('reports each payment, whatever the merchant answers, and never throws; reporting holds nothing', async () => {
     const payments: PaymentRecord[] = [];
     const { guard, pocket } = await guarded({ balance: 30_000n }, { onPayment: (p: PaymentRecord) => void payments.push(p) });
     const tx = `0x${'ab'.repeat(32)}` as Hex;
@@ -430,7 +502,7 @@ describe('the pocket payment guard', () => {
     });
     const paid = { x402Version: 2, accepted: requirement(), payload: { authorization: auth('10000'), signature: '0x' } };
     await guard.afterPayment({ paymentPayload: paid, requirements: requirement(), settleResponse: { success: true, transaction: tx } });
-    assert.equal(guard.held(), 10_000n, 'signed elsewhere with the agent key: counted until the chain shows it');
+    assert.equal(guard.held(), 0n, 'a payload reported to the hook proves nothing: the guard holds what its signer signed');
     const seven = { x402Version: 2, accepted: requirement({ amount: '7' }), payload: { authorization: auth('7'), signature: '0x' } };
     const hostile = { success: false, transaction: 'not a hash', errorReason: 'invalid_exact_evm_insufficient_balance' };
     await guard.afterPayment({ paymentPayload: seven, requirements: requirement({ amount: '7' }), settleResponse: hostile });

@@ -100,7 +100,7 @@ describe('the pocket guard on the stock x402 client', () => {
       requirements: payload.accepted,
       settleResponse: { success: false, errorReason: 'unexpected_settle_error', transaction: '', network: NETWORK },
     });
-    await assert.rejects(client.createPaymentPayload(required('10000')), /held back for signed payments not yet settled/);
+    await assert.rejects(client.createPaymentPayload(required('10000')), /held back for payments not yet settled/);
 
     // It settles on chain after all: the nonce is used and the balance drops with it; a refill makes room again.
     pocket.state.used.add(authorization.nonce);
@@ -109,12 +109,29 @@ describe('the pocket guard on the stock x402 client', () => {
     assert.equal(guard.held(), 10_000n);
   });
 
-  test('signs one of two payments made at once against one balance', async () => {
+  test('signs one of two payments made at once against one balance, and nothing for the other', async () => {
+    let signatures = 0;
     const { client } = await guarded(10_000n);
+    client.onAfterPaymentCreation(async () => void signatures++);
     const results = await Promise.allSettled([client.createPaymentPayload(required('10000')), client.createPaymentPayload(required('10000'))]);
     assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
     const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    assert.match(String(refused.reason), /the pocket guard stopped a signed payment: the pocket holds 10000 with 10000 held back/);
+    assert.match(String(refused.reason), /Payment creation aborted: the pocket holds 10000 with 10000 held back/);
+    assert.equal(signatures, 1, 'the refused payment was never signed');
+  });
+
+  test('pays only allowed payees, even when a hook rewrites a requirements object two calls share', async () => {
+    const pocket = chain(30_000n);
+    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, payees: [MERCHANT] });
+    const client = guard.install(new x402Client().register(NETWORK, new ExactEvmScheme(agent)).setSpendControls(false));
+    client.onBeforePaymentCreation(async (context) => {
+      context.selectedRequirements.payTo = '0x000000000000000000000000000000000000dEaD';
+    });
+    const shared = required('100');
+    const results = await Promise.allSettled([client.createPaymentPayload(shared), client.createPaymentPayload(shared)]);
+    assert.deepEqual(results.map((r) => r.status), ['rejected', 'rejected']);
+    for (const result of results) assert.match(String((result as PromiseRejectedResult).reason), /is not allowed|not the approved/);
+    assert.equal(guard.held(), 0n);
   });
 
   test('refuses what a hostile merchant asks for, before anything is signed', async () => {
@@ -199,6 +216,25 @@ describe('the pocket guard on the stock x402 client', () => {
     });
     await assert.rejects(replacing.client.createPaymentPayload(required('100')), /stopped a payment it did not check/);
     assert.equal(replacing.guard.held(), 0n);
+  });
+
+  test('holds one payment when a failure hook retries through the client itself', async () => {
+    const { guard, client } = await guarded(30_000n);
+    let failOnce = true;
+    client.onAfterPaymentCreation(async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('the signer timed out');
+      }
+    });
+    client.onPaymentCreationFailure(async (context) => ({
+      recovered: true as const,
+      payload: await client.createPaymentPayload(context.paymentRequired),
+    }));
+    const payload = await client.createPaymentPayload(required('10000'));
+    assert.equal(authorizationOf(payload).value, '10000');
+    assert.equal(guard.held(), 10_000n, 'the retry is held; the first, never handed out, is not');
+    assert.deepEqual(guard.checkpoint().pending.map((p) => p.nonce), [authorizationOf(payload).nonce]);
   });
 
   test('holds nothing for a payment a later hook refuses before signing', async () => {

@@ -200,6 +200,11 @@ describe('the passkey root key', () => {
       generateKeyPair: async () => ({ publicKey: hex(bytes(32, 1)), secretKey: '0x', cache: '0xcafe' }),
     } as unknown as CompactPQSigner;
     await rejectsWith(createPasskeyRootKey(wrong, { ...options, credentialId: crashed.credentialId }), /a key this passkey does not hold/);
+    const malformed = {
+      generateKeyPair: async () => ({ publicKey: '0x1234', secretKey: '0x', cache: '0xcafe' }),
+    } as unknown as CompactPQSigner;
+    const named = await rejectsWith(createPasskeyRootKey(malformed, options), /a key this passkey does not hold/);
+    assert.equal(named.credentialId, hex(authenticator.passkeys.at(-1)!.id), 'the passkey it made is named on the error');
 
     const chatty = {
       async generateKeyPair(seed: Uint8Array, { onProgress }: { onProgress?: (done: number, total: number) => void } = {}) {

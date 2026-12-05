@@ -197,7 +197,13 @@ export async function createPasskeyRootKey(
     } catch (err) {
       throw new PasskeyError(`the root key was not generated: ${message(err)}`, { credentialId, cause: err });
     }
-    if (!holds(seed, publicKeyBytes(keys.publicKey))) {
+    let publicKey: Uint8Array | undefined;
+    try {
+      publicKey = publicKeyBytes(keys.publicKey);
+    } catch {
+      // Malformed: refused below, with the passkey named.
+    }
+    if (!publicKey || !holds(seed, publicKey)) {
       throw new PasskeyError('the signer returned a key this passkey does not hold', { credentialId });
     }
     return {

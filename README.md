@@ -160,7 +160,8 @@ PQGuard for multisigs with several ECDSA owners, a root key held by a passkey, a
 `createPocketPaymentGuard` plugs into a stock x402 client's policy and hooks, so an agent signs no payment its
 pocket cannot or should not make: wrong chain or token, above a per-payment limit, to a payee outside an allowlist,
 valid for longer than allowed, frozen, or short (optionally waiting for the keeper's refill). It expects hostile
-merchants: it pays x402 v2 `exact` payments by EIP-3009 authorization only, checks each signed payment against what
-it approved and a fresh read of the pocket before the client sends it, holds it back until the chain shows the
-authorization used or expired, and refuses any payload it did not check. Holds live in the guard: keep one guard per
-agent key, and hand `pending()` to the next one across a restart.
+merchants: it pays x402 v2 `exact` payments by EIP-3009 authorization only, reserves each payment against a fresh
+read of the pocket before anything is signed, checks the signed payment against what it reserved before the client
+sends it, holds it back until the chain shows the authorization used or expired, caps outstanding payments in all
+and per payee, and refuses any payload it did not check. What it holds lives in the guard: keep one guard per agent
+key, and hand `checkpoint()` to the next one across a restart.

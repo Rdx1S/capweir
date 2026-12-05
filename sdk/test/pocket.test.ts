@@ -165,6 +165,8 @@ describe('the pocket payment guard', () => {
       [requirement({ payTo: '0x0000000000000000000000000000000000000002' }), 'is not allowed'],
       [requirement({ amount: 'lots' }), 'the payment has no amount'],
       [requirement({ amount: '0' }), 'the payment has no amount'],
+      // Signed as 10000 but not the string reserved: refused before signing, so no signature is made to refuse later.
+      [requirement({ amount: '010000' }), 'the payment has no amount'],
       [requirement({ scheme: 'batch-settlement' }), 'the guard pays exact payments only, not batch-settlement'],
       [requirement({ extra: { assetTransferMethod: 'permit2' } }), 'the guard pays by EIP-3009 authorization only, not permit2'],
       [requirement({ maxTimeoutSeconds: 315_576_000 }), 'the payment would stay valid for 315576000 s, above the limit of 300 s'],
@@ -380,45 +382,86 @@ describe('the pocket payment guard', () => {
     assert.equal(((await pay(guard, requirement({ payTo: other }))) as PaymentPayloadLike).x402Version, 2, 'another payee is paid');
   });
 
-  test('stops a signed payment that is not the one approved', async () => {
-    const pocket = fakePocket({ balance: 30_000n });
-    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
-    const tampered: [Record<string, string>, RegExp][] = [
-      [{ value: '9999999' }, /it moves 9999999, not the approved 10000/],
-      [{ to: '0x0000000000000000000000000000000000000002' }, /it pays 0x0000000000000000000000000000000000000002/],
-      [{ from: '0x0000000000000000000000000000000000000003' }, /not the pocket’s agent/],
-      [{ validBefore: String(Math.floor(Date.now() / 1000) + 315_576_000) }, /beyond 300 s/],
-      [{ nonce: '0x1234' }, /no 32-byte nonce/],
+  test('stops a signed payment that is not the one approved, and holds what was signed until the chain clears it', async () => {
+    const far = String(Math.floor(Date.now() / 1000) + 315_576_000);
+    // What stays held: an authorization of the agent's by its signed amount and nonce; anything else, the reservation.
+    const tampered: [Record<string, string>, RegExp, bigint, 'nonce' | 'reservation'][] = [
+      [{ value: '9999999' }, /it moves 9999999, not the approved 10000/, 9_999_999n, 'nonce'],
+      [{ to: '0x0000000000000000000000000000000000000002' }, /it pays 0x0000000000000000000000000000000000000002/, 10_000n, 'nonce'],
+      [{ validBefore: far }, /beyond 300 s of the chain's time \d+ \(is the agent's clock ahead\?\)/, 10_000n, 'nonce'],
+      [{ from: '0x0000000000000000000000000000000000000003' }, /not the pocket’s agent/, 10_000n, 'reservation'],
+      [{ nonce: '0x1234' }, /no 32-byte nonce/, 10_000n, 'reservation'],
     ];
-    for (const [changes, reason] of tampered) {
+    for (const [changes, reason, kept, how] of tampered) {
+      const pocket = fakePocket({ balance: 30_000n, used: new Set() });
+      const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
       await assert.rejects(pay(guard, requirement(), changes), reason);
-      assert.equal(guard.held(), 0n, 'the reservation of a stopped payment is released');
+      assert.equal(guard.held(), kept, `${JSON.stringify(changes)}: what was signed stays held, since the signature exists`);
+      const checkpoint = guard.checkpoint();
+      assert.equal(how === 'nonce' ? checkpoint.pending.length : checkpoint.reserved.length, 1);
     }
+
+    // Held until the chain shows the authorization used...
+    const pocket = fakePocket({ balance: 30_000n, used: new Set() });
+    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
+    await assert.rejects(pay(guard, requirement(), { value: '9999999' }), /it moves 9999999/);
+    assert.match(reasonOf(await pay(guard, requirement())), /with 9999999 held back/);
+    pocket.state.used?.add(guard.checkpoint().pending[0].nonce);
+    assert.equal(((await pay(guard, requirement())) as PaymentPayloadLike).x402Version, 2);
+    assert.equal(guard.held(), 10_000n);
+    // ...or it expires by the chain's time; a reservation without a readable authorization, by the wall clock.
+    await assert.rejects(pay(guard, requirement(), { nonce: '0x1234' }), /no 32-byte nonce/);
+    assert.equal(guard.held(), 20_000n);
+    pocket.tick(61n);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 361_000;
+    try {
+      assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }), undefined);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(guard.held(), 10_000n, 'both cleared; the new reservation remains');
+
+    // A permit2 payload, or one for terms the guard never reserved, is refused; what it may hold stays held.
+    const fresh = await createPocketPaymentGuard({ client: fakePocket({ balance: 30_000n }).reader, pocket: POCKET, network: NETWORK });
     const r = requirement();
-    assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: r }), undefined);
+    assert.equal(await fresh.beforePayment({ paymentRequired: V2, selectedRequirements: r }), undefined);
     const permit2: PaymentPayloadLike = {
       x402Version: 2,
       accepted: { ...r, extra: { assetTransferMethod: 'permit2' } },
       payload: { permit2Authorization: {}, signature: '0x' },
     };
     await assert.rejects(
-      guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload: permit2 }),
+      fresh.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload: permit2 }),
       /not an EIP-3009/,
     );
+    assert.equal(fresh.held(), 10_000n, 'the reservation stays: a permit2 signature may exist');
+    assert.equal(await fresh.afterPaymentFailure({ paymentRequired: V2, selectedRequirements: r }), undefined);
+    assert.equal(fresh.held(), 10_000n, 'and no failure hook releases it');
     const unapproved = requirement();
     await assert.rejects(
-      guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: unapproved, paymentPayload: signedFor(unapproved) }),
+      fresh.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: unapproved, paymentPayload: signedFor(unapproved) }),
       /reserved no such payment/,
     );
-    assert.equal(guard.held(), 0n, 'the refused permit2 payload released its reservation');
-    assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: r }), undefined);
-    const once = signedFor(r);
-    await guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload: once });
+    assert.equal(fresh.held(), 20_000n, 'an authorization signed without a reservation is held too');
+    const again = requirement();
+    assert.equal(await fresh.beforePayment({ paymentRequired: V2, selectedRequirements: again }), undefined);
+    const once = signedFor(again);
+    await fresh.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: again, paymentPayload: once });
     await assert.rejects(
-      guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload: once }),
+      fresh.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: again, paymentPayload: once }),
       /reserved no such payment/,
     );
+    assert.equal(fresh.held(), 30_000n, 'a nonce is held once');
+  });
+
+  test('a clock ahead of the chain gets payments refused, and what was signed stays held', async () => {
+    const pocket = fakePocket({ balance: 30_000n, used: new Set() });
+    pocket.tick(-120n); // the chain's time is two minutes behind the agent's clock
+    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
+    await assert.rejects(pay(guard, requirement({ maxTimeoutSeconds: 300 })), /is the agent's clock ahead\?/);
     assert.equal(guard.held(), 10_000n);
+    assert.equal(guard.checkpoint().pending.length, 1);
   });
 
   test('reports each payment, whatever the merchant answers, never throws, and counts payments it did not check', async () => {
@@ -500,13 +543,63 @@ describe('the pocket payment guard', () => {
     const another = await createPocketPaymentGuard({ client: reader, pocket: POCKET, network: NETWORK });
     assert.throws(() => another.install(client), /another pocket guard is installed/);
 
-    // A client whose hooks never ran (as when a failure hook recovers): its payload is refused.
+    // A client whose hooks never ran (as when a failure hook recovers): its payload is refused, and the agent's
+    // authorization in it is held, since it exists.
     await assert.rejects(client.createPaymentPayload(V2 as never), /stopped a payment it did not check/);
+    assert.equal(guard.held(), 10_000n);
     next = () => {
       throw new Error('the signer timed out');
     };
     await assert.rejects(client.createPaymentPayload(V2 as never), /the signer timed out/);
-    assert.equal(guard.held(), 0n);
+    assert.equal(guard.held(), 10_000n);
+
+    // On an x402Client that already runs an afterPaymentCreation hook, the guard's would come second.
+    const late = await createPocketPaymentGuard({ client: reader, pocket: POCKET, network: NETWORK });
+    const busy = { ...client, afterPaymentCreationHooks: [async () => {}] };
+    delete (busy as Record<symbol, unknown>)[Symbol.for('pq-vault.pocket-guard')];
+    assert.throws(
+      () => late.install(busy as unknown as typeof client),
+      /install the pocket guard before registering other afterPaymentCreation hooks/,
+    );
+  });
+
+  test('checks its options and the checkpoint it is given', async () => {
+    const pocket = fakePocket({ balance: 30_000n });
+    const base = { client: pocket.reader, pocket: POCKET, network: NETWORK };
+    await assert.rejects(createPocketPaymentGuard({ ...base, waitForRefillMs: Number.NaN }), /waitForRefillMs must be/);
+    await assert.rejects(createPocketPaymentGuard({ ...base, waitForRefillMs: -1 }), /waitForRefillMs must be/);
+    await assert.rejects(createPocketPaymentGuard({ ...base, pollMs: Number.NaN }), /pollMs must be/);
+    await assert.rejects(createPocketPaymentGuard({ ...base, pollMs: 0 }), /pollMs must be/);
+
+    const guard = await createPocketPaymentGuard(base);
+    await pay(guard, requirement());
+    const checkpoint = guard.checkpoint();
+    for (const [changed, error] of [
+      [{ network: 'eip155:1' }, /another pocket or network/],
+      [{ pocket: { ...POCKET, safe: '0x0000000000000000000000000000000000000bad' } }, /another pocket or network/],
+      [{ pocket: { ...POCKET, id: pocketId('trading-agent') } }, /another pocket or network/],
+      [{ agent: '0x0000000000000000000000000000000000000bad' }, /the pocket's agent is now/],
+      [{ reserved: [{ amount: 1n, payTo: MERCHANT, until: Number.NaN }] }, /not a time in milliseconds/],
+      [{ reserved: [{ amount: 0n, payTo: MERCHANT, until: 1 }] }, /a reserved payment has no amount/],
+      [{ reserved: undefined }, /lists no pending and reserved payments/],
+    ] as const) {
+      await assert.rejects(createPocketPaymentGuard({ ...base, checkpoint: { ...checkpoint, ...changed } as never }), error);
+    }
+  });
+
+  test('a checkpoint taken while a payment is being signed holds that payment in the next guard', async () => {
+    const pocket = fakePocket({ balance: 20_000n });
+    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
+    const r = requirement();
+    assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: r }), undefined); // signing...
+    const checkpoint = guard.checkpoint();
+    assert.equal(checkpoint.pending.length, 0);
+    assert.equal(checkpoint.reserved.length, 1);
+    assert.ok(checkpoint.reserved[0].until >= Date.now() + 359_000, 'held as long as a payment signed now could live');
+    const saved = JSON.parse(JSON.stringify(checkpoint, (_, value) => (typeof value === 'bigint' ? value.toString() : value)));
+    const restarted = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, checkpoint: saved });
+    assert.equal(restarted.held(), 10_000n);
+    assert.match(reasonOf(await pay(restarted, requirement({ amount: '20000' }))), /with 10000 held back/);
   });
 
   test('refuses a pocket that does not exist, or one of native coin, at once', async () => {

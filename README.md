@@ -156,12 +156,16 @@ git clone --recursive <repo-url> capweir && cd capweir
 5. External audit.
 
 Done since the first prototype: the keeper ([`keeper/`](keeper/README.md)), the compact set's WebAssembly signer,
-PQGuard for multisigs with several ECDSA owners, a root key held by a passkey, and x402 helpers.
-`createPocketPaymentGuard` plugs into a stock x402 client's policy and hooks, so an agent signs no payment its
-pocket cannot or should not make: wrong chain or token, above a per-payment limit, to a payee outside an allowlist,
-valid for longer than allowed, frozen, or short (optionally waiting for the keeper's refill). It expects hostile
-merchants: it pays x402 v2 `exact` payments by EIP-3009 authorization only, reserves each payment against a fresh
-read of the pocket before anything is signed, checks the signed payment against what it reserved before the client
-sends it, holds it back until the chain shows the authorization used or expired, caps outstanding payments in all
-and per payee, and refuses any payload it did not check. What it holds lives in the guard: keep one guard per agent
-key, and hand `checkpoint()` to the next one across a restart.
+PQGuard for multisigs with several ECDSA owners, a root key held by a passkey, a backup post-quantum key, and x402
+helpers. `createPocketPaymentGuard` plugs into a stock x402 client's policy and hooks, so an agent signs no payment
+its pocket cannot or should not make: wrong chain or token, above a per-payment limit, to a payee outside an
+allowlist, valid for longer than allowed, frozen, or short (optionally waiting for the keeper's refill). It expects
+hostile merchants: it pays x402 v2 `exact` payments by EIP-3009 authorization only, reserves each payment against a
+fresh read of the pocket before anything is signed, freezes the terms so that no hook changes them after its check,
+checks the signed payment against what it reserved before the client sends it, and holds every signature it sees,
+sent or stopped, until the chain shows the authorization used or expired. It caps outstanding payments in all and
+per payee address (a merchant can rotate addresses: `payees` is the stronger limit) and refuses any payload it did
+not check. Install it before other payment-creation hooks. It guards against merchants and faulty hooks, not hostile
+code in the agent's process, which can reach the key or the client's schemes directly; the pocket's cap bounds that
+case. What it holds lives in the guard: keep one guard per agent key, and hand `checkpoint()` (payments in flight
+included) to the next one across a restart.

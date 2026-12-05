@@ -7,17 +7,21 @@
 // The guard expects merchants to be hostile. It pays only x402 v2 `exact` payments made by EIP-3009 transfer
 // authorization (USDC's transferWithAuthorization) in the pocket's token, and:
 // - reserves each payment against a fresh read of the pocket before the client signs it, so payments made at once
-//   cannot count one balance and nothing is signed beyond it;
-// - checks the signed payment against the terms it reserved and its limits before the client may send it, and holds
-//   it back until the chain shows the authorization used or the authorization expires, so a merchant that keeps a
-//   signed payment, or says it failed, cannot make the guard sign beyond the balance;
+//   cannot count one balance;
+// - checks the signed payment against the terms it reserved and its limits before the client may send it;
+// - holds every signed payment it sees, the ones it lets out and the ones it stops, until the chain shows the
+//   authorization used or the authorization expires: a merchant that keeps a signed payment, or says it failed, and a
+//   signer that keeps what it signed, cannot make the guard sign beyond the balance;
 // - caps how long a signed payment stays valid (`maxValiditySeconds`), since the merchant picks it, and how many
-//   payments may be outstanding, in all and per payee;
-// - with `install`, refuses any payload the client returns that it did not check, such as one a failure hook
-//   recovered or a later hook replaced, and releases what it reserved for a call that hands out nothing;
+//   payments may be outstanding, in all and per payee address;
+// - with `install`, freezes the terms each call sees, so no hook can change them after the guard's check; refuses any
+//   payload the client returns that it did not check, such as one a failure hook recovered or a later hook replaced;
+//   and releases the reservation of a call that signs nothing;
 // - never throws from the response hook, which runs after the payment went through.
-// What the guard holds lives in the guard: use one long-lived guard per agent key, and carry `checkpoint()` over a
-// restart. The pocket's on-chain cap bounds what any agent key can lose, guard or not.
+// It protects against merchants and faulty hooks, not against hostile code in the agent's process: whatever can reach
+// the client's schemes or the key can sign without asking the guard. The pocket's on-chain cap bounds what any agent
+// key can lose, guard or not. What the guard holds lives in the guard: use one long-lived guard per agent key, and
+// carry `checkpoint()` over a restart.
 import {
   type Address,
   type BlockTag,
@@ -215,9 +219,24 @@ export interface PendingPayment {
   validBefore: bigint;
 }
 
-/** What a guard must remember across a restart: the payments it holds back, and the newest block it has read. */
+/** A payment reserved but not seen signed: held blindly, by the wall clock, since its nonce is not known. */
+export interface ReservedPayment {
+  amount: bigint;
+  payTo: Address;
+  /** Until when it is held, in milliseconds since the epoch. */
+  until: number;
+}
+
+/**
+ * What a guard must remember across a restart: the pocket it guards, the payments it holds back (signed ones by their
+ * nonce, reservations in flight blindly) and the newest block it has read.
+ */
 export interface GuardCheckpoint {
+  network: string;
+  pocket: PocketRef;
+  agent: Address;
   pending: PendingPayment[];
+  reserved: ReservedPayment[];
   block: { number: bigint; timestamp: bigint };
 }
 
@@ -238,7 +257,11 @@ export interface PocketGuardOptions {
   maxValiditySeconds?: number;
   /** The most payments outstanding at once (reserved or signed, not yet settled or expired). Default 64. */
   maxPending?: number;
-  /** The most payments outstanding at once to one payee: a merchant that never settles cannot hold more. Default 4. */
+  /**
+   * The most payments outstanding at once to one payee address. Default 4. It keeps a payee that never settles from
+   * taking every slot, but a merchant names the payee in each 402 and can name a new one each time: only `payees`
+   * stops that, and `maxPending` bounds it.
+   */
   maxPendingPerPayee?: number;
   /** What a guard for this pocket held before, from its `checkpoint()`, such as before a restart. JSON copies work. */
   checkpoint?: GuardCheckpoint;
@@ -260,7 +283,10 @@ export interface PocketPaymentGuard {
   readonly pocket: PocketState;
   /** What the guard holds back now: payments reserved and signed payments not yet settled or expired. */
   readonly held: () => bigint;
-  /** What to give a later guard as `checkpoint`: the signed payments held back now and the newest block read. */
+  /**
+   * What to give a later guard as `checkpoint`: the payments held back now, including reservations whose signing is
+   * still under way, and the newest block read.
+   */
   readonly checkpoint: () => GuardCheckpoint;
   /**
    * An x402 PaymentPolicy: keeps the requirements this pocket may pay (its network and token, within the limits). If
@@ -277,7 +303,7 @@ export interface PocketPaymentGuard {
   }) => Promise<void | Abort>;
   /**
    * An x402 onAfterPaymentCreation hook: checks the signed payment against the terms reserved and the limits, and
-   * holds it back; throws, so that the client sends nothing, when it does not pass.
+   * holds it back; when it does not pass, still holds what was signed, and throws, so that the client sends nothing.
    */
   readonly afterPaymentCreation: (context: {
     paymentRequired: PaymentRequiredLike;
@@ -299,7 +325,9 @@ export interface PocketPaymentGuard {
   }) => Promise<void>;
   /**
    * Registers the policy and the hooks on an x402Client, and makes its createPaymentPayload refuse any payload the
-   * guard did not check. Returns the client. Hooks then see a copy of the PaymentRequired object, one per call.
+   * guard did not check. Returns the client. Hooks then see a frozen copy of the PaymentRequired object, one per call.
+   * Install the guard before registering other payment-creation hooks: one that runs before the guard's and fails
+   * after signing would hide that signature from it. On an x402Client that already has such hooks, `install` throws.
    */
   install<C extends GuardableClient<C>>(client: C): C;
 }
@@ -322,7 +350,7 @@ interface Hold {
   origin?: object;
   /** The requirements object it was reserved for. */
   requirements?: object;
-  /** Until when (ms) a reservation that was never signed stands, when no `install` wrapper releases it. */
+  /** Until when (ms) a reservation not seen signed stands, unless its call releases it first. */
   until?: number;
   /** Set once signed and checked. */
   nonce?: Hex;
@@ -330,7 +358,8 @@ interface Hold {
   validBefore?: bigint;
 }
 
-const DECIMAL = /^\d+$/;
+/** A whole number in canonical decimal: no sign, no leading zeros. */
+const DECIMAL = /^(0|[1-9]\d*)$/;
 const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
 /** Clock skew allowed between the scheme's validBefore and the guard's limit, in seconds. */
 const SLACK_SECONDS = 60;
@@ -350,6 +379,20 @@ const wholeNumber = (value: unknown, what: string): bigint => {
   if (typeof value === 'string' && DECIMAL.test(value)) return BigInt(value);
   throw new TypeError(`${what} is not a whole number: ${String(value)}`);
 };
+
+/**
+ * A deep, frozen copy of JSON-like data, such as a PaymentRequired object: hooks that see it cannot change the terms
+ * after the guard has checked them. `Object.fromEntries` defines keys such as `__proto__` as plain fields.
+ */
+function frozenCopy<T>(value: T, ancestors: object[] = []): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (ancestors.includes(value)) throw new TypeError('the payment terms refer to themselves');
+  const inner = [...ancestors, value];
+  const copy = Array.isArray(value)
+    ? value.map((item) => frozenCopy(item, inner))
+    : Object.fromEntries(Object.entries(value).map(([key, field]) => [key, frozenCopy(field, inner)]));
+  return Object.freeze(copy) as T;
+}
 
 /** The EIP-3009 authorization in a payload of the exact EVM scheme, if it is one. */
 function authorizationOf(payload: PaymentPayloadLike | undefined) {
@@ -379,24 +422,45 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
   const maxPending = options.maxPending ?? 64;
   const maxPendingPerPayee = options.maxPendingPerPayee ?? 4;
   const waitForRefillMs = options.waitForRefillMs ?? 0;
-  const pollMs = Math.max(options.pollMs ?? 1000, MIN_POLL_MS);
+  const pollMs = options.pollMs ?? 1000;
   for (const [name, value] of [
     ['maxValiditySeconds', maxValiditySeconds],
     ['maxPending', maxPending],
     ['maxPendingPerPayee', maxPendingPerPayee],
+    ['pollMs', pollMs],
   ] as const) {
     if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`${name} must be a positive whole number`);
   }
+  if (!Number.isSafeInteger(waitForRefillMs) || waitForRefillMs < 0) {
+    throw new RangeError('waitForRefillMs must be a whole number of milliseconds, 0 or more');
+  }
+  const pollEveryMs = Math.max(pollMs, MIN_POLL_MS);
   const chainId = await client.getChainId();
   if (network !== `eip155:${chainId}`) {
     throw new Error(`the client reads chain ${chainId}, but the guard is for ${network}`);
   }
 
-  // What an earlier guard held, checked as untrusted input: a negative or empty amount would free budget.
+  // What an earlier guard held, checked as untrusted input: a negative or empty amount would free budget, and another
+  // pocket's holds or block say nothing about this one.
   const restored = options.checkpoint;
   const holds: Hold[] = [];
   let seen: PinnedBlock | undefined;
   if (restored !== undefined) {
+    const from = restored.pocket;
+    if (
+      restored.network !== network ||
+      typeof from?.pocketModule !== 'string' ||
+      typeof from.safe !== 'string' ||
+      typeof from.id !== 'string' ||
+      !sameAddress(from.pocketModule, ref.pocketModule) ||
+      !sameAddress(from.safe, ref.safe) ||
+      from.id.toLowerCase() !== ref.id.toLowerCase()
+    ) {
+      throw new TypeError('the checkpoint is for another pocket or network');
+    }
+    if (!Array.isArray(restored.pending) || !Array.isArray(restored.reserved)) {
+      throw new TypeError('the checkpoint lists no pending and reserved payments');
+    }
     for (const p of restored.pending) {
       if (typeof p.nonce !== 'string' || !BYTES32.test(p.nonce)) throw new TypeError(`the pending payment's nonce ${p.nonce} is not 32 bytes`);
       if (holds.some((hold) => hold.nonce === p.nonce)) throw new TypeError(`the pending payment ${p.nonce} appears twice`);
@@ -404,11 +468,20 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
       if (amount === 0n) throw new TypeError(`the pending payment ${p.nonce} has no amount`);
       holds.push({ nonce: p.nonce, amount, payTo: getAddress(p.payTo), validBefore: wholeNumber(p.validBefore, 'a pending payment’s validBefore') });
     }
+    for (const r of restored.reserved) {
+      const amount = wholeNumber(r.amount, 'a reserved payment’s amount');
+      if (amount === 0n) throw new TypeError('a reserved payment has no amount');
+      if (!Number.isSafeInteger(r.until)) throw new TypeError(`a reserved payment’s end ${r.until} is not a time in milliseconds`);
+      holds.push({ amount, payTo: getAddress(r.payTo), until: r.until });
+    }
     seen = { number: wholeNumber(restored.block.number, 'the checkpoint’s block'), timestamp: wholeNumber(restored.block.timestamp, 'the checkpoint’s block time') };
   }
   const first = await snapshot(client, ref, seen);
   const pocket = first.state;
   seen = first.block;
+  if (restored !== undefined && (typeof restored.agent !== 'string' || !sameAddress(restored.agent, pocket.agent))) {
+    throw new TypeError(`the checkpoint is for the agent ${restored.agent}, and the pocket's agent is now ${pocket.agent}`);
+  }
   if (pocket.token === zeroAddress) throw new Error('the pocket holds the native coin, which x402 exact payments cannot move');
   try {
     await client.readContract({
@@ -428,6 +501,31 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
   const held = () => holds.reduce((sum, hold) => sum + hold.amount, 0n);
   const reservationFor = (origin: object | undefined, requirements: object | undefined) =>
     holds.find((hold) => hold.nonce === undefined && hold.origin === origin && hold.requirements === requirements);
+  /**
+   * Keeps holding what was signed, though the guard stops it: the signature exists, and a signer may keep a copy. An
+   * EIP-3009 authorization of the pocket's agent is held by its nonce until the chain shows it used or it expires;
+   * anything else keeps the reservation, released by no call, until its end.
+   */
+  const keepSigned = (hold: Hold | undefined, payload: PaymentPayloadLike | undefined) => {
+    const auth = authorizationOf(payload);
+    if (
+      auth &&
+      sameAddress(auth.from, pocket.agent) &&
+      BYTES32.test(auth.nonce) &&
+      isAddress(auth.to, { strict: false }) &&
+      DECIMAL.test(auth.value) &&
+      BigInt(auth.value) > 0n &&
+      DECIMAL.test(auth.validBefore)
+    ) {
+      if (!holds.some((other) => other.nonce === auth.nonce)) {
+        holds.push({ nonce: auth.nonce as Hex, amount: BigInt(auth.value), payTo: getAddress(auth.to), validBefore: BigInt(auth.validBefore) });
+      }
+      drop(hold);
+    } else if (hold) {
+      hold.origin = undefined;
+      hold.requirements = undefined;
+    }
+  };
 
   // Looks at the chain and changes to the holds happen one at a time, so two payments cannot count one balance.
   let tail: Promise<unknown> = Promise.resolve();
@@ -539,7 +637,9 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
     if (!DECIMAL.test(signed.validAfter) || !DECIMAL.test(signed.validBefore)) return 'its validity is not a number of seconds';
     // By the chain's time, from the newest block read: a fast clock on the agent must not stretch the validity.
     const latest = (seen?.timestamp ?? BigInt(Math.floor(Date.now() / 1000))) + BigInt(maxValiditySeconds + SLACK_SECONDS);
-    if (BigInt(signed.validBefore) > latest) return `it stays valid until ${signed.validBefore}, beyond ${maxValiditySeconds} s`;
+    if (BigInt(signed.validBefore) > latest) {
+      return `it stays valid until ${signed.validBefore}, beyond ${maxValiditySeconds} s of the chain's time ${seen?.timestamp} (is the agent's clock ahead?)`;
+    }
     if (!BYTES32.test(signed.nonce)) return 'it has no 32-byte nonce';
     if (holds.some((other) => other.nonce === signed.nonce)) return 'its nonce is already held';
     return undefined;
@@ -548,12 +648,23 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
   const guard: PocketPaymentGuard = {
     pocket,
     held,
-    checkpoint: () => ({
-      pending: holds
-        .filter((hold) => hold.nonce !== undefined)
-        .map(({ nonce, amount, payTo, validBefore }) => ({ nonce: nonce as Hex, amount, payTo, validBefore: validBefore as bigint })),
-      block: { number: (seen as PinnedBlock).number, timestamp: (seen as PinnedBlock).timestamp },
-    }),
+    checkpoint: () => {
+      // A reservation in flight may be signed and sent after this returns: a later guard holds it blindly, for as long
+      // as a payment signed from now on could stay valid.
+      const reservedUntil = Date.now() + (maxValiditySeconds + SLACK_SECONDS) * 1000;
+      return {
+        network,
+        pocket: { pocketModule: ref.pocketModule, safe: ref.safe, id: ref.id },
+        agent: pocket.agent,
+        pending: holds
+          .filter((hold) => hold.nonce !== undefined)
+          .map(({ nonce, amount, payTo, validBefore }) => ({ nonce: nonce as Hex, amount, payTo, validBefore: validBefore as bigint })),
+        reserved: holds
+          .filter((hold) => hold.nonce === undefined)
+          .map(({ amount, payTo, until }) => ({ amount, payTo, until: Math.max(until ?? 0, reservedUntil) })),
+        block: { number: (seen as PinnedBlock).number, timestamp: (seen as PinnedBlock).timestamp },
+      };
+    },
 
     policy: (x402Version, requirements) => {
       if (x402Version !== 2) return requirements;
@@ -592,7 +703,7 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
         });
         if (verdict.ok) return;
         if (verdict.final || Date.now() >= deadline) return { abort: true, reason: verdict.reason };
-        await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, Math.max(0, deadline - Date.now()))));
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pollEveryMs, Math.max(0, deadline - Date.now()))));
       }
     },
 
@@ -600,13 +711,13 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
       const hold = reservationFor(paymentRequired, selectedRequirements);
       const problem = signedProblem(hold, paymentPayload);
       if (problem || !hold) {
-        drop(hold);
+        keepSigned(hold, paymentPayload);
         throw new Error(`the pocket guard stopped a signed payment: ${problem}`);
       }
       const signed = authorizationOf(paymentPayload) as NonNullable<ReturnType<typeof authorizationOf>>;
-      hold.nonce = signed.nonce as Hex;
-      hold.validBefore = BigInt(signed.validBefore);
-      hold.until = undefined;
+      // From now on only the chain clears it: no call's failure releases a signed payment.
+      Object.assign(hold, { nonce: signed.nonce as Hex, validBefore: BigInt(signed.validBefore) });
+      Object.assign(hold, { until: undefined, origin: undefined, requirements: undefined });
     },
 
     afterPaymentFailure: async ({ paymentRequired, selectedRequirements }) => {
@@ -677,6 +788,12 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
       const marked = x402 as C & { [INSTALLED]?: PocketPaymentGuard };
       if (marked[INSTALLED] === guard) return x402;
       if (marked[INSTALLED] !== undefined) throw new Error('another pocket guard is installed on this client');
+      // x402Client runs these hooks in the order they were registered: one before the guard's that fails after signing
+      // would keep the signature from the guard.
+      const earlier = (x402 as { afterPaymentCreationHooks?: unknown }).afterPaymentCreationHooks;
+      if (Array.isArray(earlier) && earlier.length > 0) {
+        throw new Error('install the pocket guard before registering other afterPaymentCreation hooks on this client');
+      }
       const client = x402
         .registerPolicy(guard.policy)
         .onBeforePaymentCreation(guard.beforePayment)
@@ -685,12 +802,12 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
         .onPaymentResponse(guard.afterPayment);
       const guardable: GuardableClient<C> = client;
       const create = guardable.createPaymentPayload.bind(client);
-      // Every payload the client hands out must be one the guard checked and holds; whatever a call reserved or
-      // held for a payload it does not hand out is released.
+      // Every payload the client hands out must be one the guard checked and holds. A call that ends releases only
+      // the reservations it made that were never seen signed; signed payments wait for the chain.
       guardable.createPaymentPayload = async (paymentRequired: never): Promise<PaymentPayloadLike> => {
-        const call = { ...(paymentRequired as object) }; // one object per call, which the hooks see as paymentRequired
-        const release = (keep?: Hold) => {
-          for (const hold of holds.filter((h) => h.origin === call && h !== keep)) drop(hold);
+        const call = frozenCopy(paymentRequired as object); // one object per call: the hooks' paymentRequired
+        const release = () => {
+          for (const hold of holds.filter((h) => h.nonce === undefined && h.origin === call)) drop(hold);
         };
         let payload: PaymentPayloadLike;
         try {
@@ -709,12 +826,13 @@ export async function createPocketPaymentGuard(options: PocketGuardOptions): Pro
           signed.value !== hold.amount.toString() ||
           signed.validBefore !== String(hold.validBefore)
         ) {
+          keepSigned(undefined, payload);
           release();
           throw new Error('the pocket guard stopped a payment it did not check');
         }
         // Checked and held, perhaps in an inner call such as a failure hook's retry: a nonce settles once, so one hold
-        // covers it wherever it was taken.
-        release(hold);
+        // covers it wherever it was taken, and stays until the chain clears it.
+        release();
         return payload;
       };
       Object.defineProperty(client, INSTALLED, { value: guard });

@@ -120,18 +120,24 @@ describe('the pocket guard on the stock x402 client', () => {
     assert.equal(signatures, 1, 'the refused payment was never signed');
   });
 
-  test('pays only allowed payees, even when a hook rewrites a requirements object two calls share', async () => {
+  test('pays only allowed payees: no hook can rewrite the terms, not even of an object two calls share', async () => {
     const pocket = chain(30_000n);
     const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, payees: [MERCHANT] });
     const client = guard.install(new x402Client().register(NETWORK, new ExactEvmScheme(agent)).setSpendControls(false));
+    let signatures = 0;
+    client.onAfterPaymentCreation(async () => void signatures++);
     client.onBeforePaymentCreation(async (context) => {
       context.selectedRequirements.payTo = '0x000000000000000000000000000000000000dEaD';
     });
     const shared = required('100');
     const results = await Promise.allSettled([client.createPaymentPayload(shared), client.createPaymentPayload(shared)]);
     assert.deepEqual(results.map((r) => r.status), ['rejected', 'rejected']);
-    for (const result of results) assert.match(String((result as PromiseRejectedResult).reason), /is not allowed|not the approved/);
-    assert.equal(guard.held(), 0n);
+    for (const result of results) {
+      assert.match(String((result as PromiseRejectedResult).reason), /Cannot assign to read only property 'payTo'/);
+    }
+    assert.equal(signatures, 0, 'nothing was signed');
+    assert.equal(guard.held(), 0n, 'and nothing stays reserved');
+    assert.equal(shared.accepts[0].payTo, MERCHANT, "the caller's object is left alone");
   });
 
   test('refuses what a hostile merchant asks for, before anything is signed', async () => {
@@ -176,16 +182,26 @@ describe('the pocket guard on the stock x402 client', () => {
     assert.equal(guard.held(), 0n);
   });
 
-  test('stops a payment that a later hook changed after the guard approved it', async () => {
+  test('a later hook cannot change a payment after the guard approved it, so nothing is signed for it', async () => {
     const { guard, client } = await guarded(10_000n);
     client.onBeforePaymentCreation(async (context) => {
       context.selectedRequirements.amount = '9999999';
     });
-    await assert.rejects(
-      client.createPaymentPayload(required('100')),
-      /the pocket guard stopped a signed payment: it moves 9999999, not the approved 100/,
-    );
+    await assert.rejects(client.createPaymentPayload(required('100')), /Cannot assign to read only property 'amount'/);
     assert.equal(guard.held(), 0n, 'nothing stays held for it');
+  });
+
+  test('a clock ahead of the chain gets the signed payment stopped, and held until it expires', async () => {
+    const pocket = chain(10_000n);
+    const behind: PocketReader = { ...pocket.reader, getBlock: async () => ({ number: 1n, timestamp: BigInt(Math.floor(Date.now() / 1000)) - 120n }) };
+    const guard = await createPocketPaymentGuard({ client: behind, pocket: POCKET, network: NETWORK });
+    const client = guard.install(new x402Client().register(NETWORK, new ExactEvmScheme(agent)).setSpendControls(false));
+    await assert.rejects(
+      client.createPaymentPayload(required('10000', { maxTimeoutSeconds: 300 })),
+      /the pocket guard stopped a signed payment: it stays valid until \d+, beyond 300 s of the chain's time \d+ \(is the agent's clock ahead\?\)/,
+    );
+    assert.equal(guard.held(), 10_000n, 'the scheme signed it, so it counts until the chain says otherwise');
+    assert.equal(guard.checkpoint().pending.length, 1);
   });
 
   test('refuses a payload that a failure hook recovered or a later hook replaced', async () => {
@@ -207,7 +223,9 @@ describe('the pocket guard on the stock x402 client', () => {
       payload: { x402Version: 2, accepted: context.selectedRequirements, payload: await resign(context.selectedRequirements, '100') },
     }));
     await assert.rejects(recovering.client.createPaymentPayload(required('100')), /stopped a payment it did not check/);
-    assert.equal(recovering.guard.held(), 0n, 'the hold of the payment it did check is released too');
+    // Both signatures exist, though neither went out: each stays held until the chain shows it used or it expires.
+    assert.equal(recovering.guard.held(), 200n);
+    assert.equal(recovering.guard.checkpoint().pending.length, 2);
 
     // A later hook that swaps in a payment for more after the guard checked the first.
     const replacing = await guarded(10_000n);
@@ -215,10 +233,11 @@ describe('the pocket guard on the stock x402 client', () => {
       context.paymentPayload.payload = await resign(context.selectedRequirements, '9999999');
     });
     await assert.rejects(replacing.client.createPaymentPayload(required('100')), /stopped a payment it did not check/);
-    assert.equal(replacing.guard.held(), 0n);
+    assert.equal(replacing.guard.held(), 10_000_099n, 'the swapped-in authorization for 9999999 is held as well');
+    await assert.rejects(replacing.client.createPaymentPayload(required('100')), /held back for payments not yet settled/);
   });
 
-  test('holds one payment when a failure hook retries through the client itself', async () => {
+  test('holds both payments when a failure hook retries through the client itself, until the first expires', async () => {
     const { guard, client } = await guarded(30_000n);
     let failOnce = true;
     client.onAfterPaymentCreation(async () => {
@@ -233,8 +252,60 @@ describe('the pocket guard on the stock x402 client', () => {
     }));
     const payload = await client.createPaymentPayload(required('10000'));
     assert.equal(authorizationOf(payload).value, '10000');
-    assert.equal(guard.held(), 10_000n, 'the retry is held; the first, never handed out, is not');
-    assert.deepEqual(guard.checkpoint().pending.map((p) => p.nonce), [authorizationOf(payload).nonce]);
+    // The first was signed and checked before a later hook failed: it never went out, but it exists until it expires.
+    assert.equal(guard.held(), 20_000n);
+    assert.equal(guard.checkpoint().pending.length, 2);
+    assert.ok(guard.checkpoint().pending.some((p) => p.nonce === authorizationOf(payload).nonce));
+
+    const realNow = Date.now;
+    Date.now = () => realNow() + 61_000; // both are valid for 60 s: the chain's time passes them
+    try {
+      await client.createPaymentPayload(required('10000'));
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(guard.held(), 10_000n, 'only the new payment is held');
+  });
+
+  test('a payment handed out by another call stays held when the call that signed it fails', async () => {
+    // Call A is signed and checked; a later hook keeps A busy, then fails it. Meanwhile call B fails after signing,
+    // and a failure hook hands out A's payload in B's place. A's failure must not free what B handed out.
+    const { guard, client } = await guarded(20_000n);
+    let stash: Awaited<ReturnType<typeof client.createPaymentPayload>> | undefined;
+    let calls = 0;
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    let stashed!: () => void;
+    const stashedOnce = new Promise<void>((resolve) => (stashed = resolve));
+    client.onAfterPaymentCreation(async (context) => {
+      const n = ++calls;
+      if (n === 1) {
+        stash = context.paymentPayload;
+        stashed();
+        await gate;
+        throw new Error('A: the receipt upload failed');
+      }
+      if (n === 2) throw new Error('B: a transient failure');
+    });
+    let used = false;
+    client.onPaymentCreationFailure(async () => {
+      if (stash && !used) {
+        used = true;
+        return { recovered: true as const, payload: stash };
+      }
+    });
+    const a = client.createPaymentPayload(required('10000')).then(
+      () => 'handed out',
+      (err: unknown) => String(err),
+    );
+    await stashedOnce;
+    const b = await client.createPaymentPayload(required('10000'));
+    assert.equal(authorizationOf(b).nonce, authorizationOf(stash as typeof b).nonce, "B handed out A's payload");
+    openGate();
+    assert.match(await a, /A: the receipt upload failed/);
+    // A's payload is out (through B), and B's own signature exists too: both stay held.
+    assert.equal(guard.held(), 20_000n);
+    await assert.rejects(client.createPaymentPayload(required('20000')), /held back for payments not yet settled/);
   });
 
   test('holds nothing for a payment a later hook refuses before signing', async () => {

@@ -79,13 +79,14 @@ export type Purchase =
   | { ok: false; reason: string };
 
 /**
- * The agent pays from its pocket with a stock x402 client. With a `guard` (the SDK's pocket guard, installed on that
- * client's policy and hooks) it checks the pocket before signing; without one there is no Capweir code on the
- * payment path, and the pocket's cap still holds, because it is enforced on chain.
+ * The agent pays from its pocket with a stock x402 client. With a `guard` (the SDK's pocket guard) the client's scheme
+ * signs through `guard.signer`, which checks the pocket before every signature; without one there is no Capweir code
+ * on the payment path, and the pocket's cap still holds, because it is enforced on chain.
  */
 export function createAgent(agentKey: Hex, guard?: PocketPaymentGuard) {
   const account = privateKeyToAccount(agentKey);
-  const client = x402Client.fromConfig({ schemes: [{ network: NETWORK, client: new ExactEvmClient(account) }] });
+  const scheme = new ExactEvmClient(guard ? guard.signer : account);
+  const client = x402Client.fromConfig({ schemes: [{ network: NETWORK, client: scheme }] });
   const fetchWithPayment = wrapFetchWithPayment(fetch, guard ? guard.install(client) : client);
   return {
     address: account.address,

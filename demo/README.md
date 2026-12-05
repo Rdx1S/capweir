@@ -9,7 +9,7 @@ A two-minute, end-to-end run on Base Sepolia:
 3. **Paid API.** `GET /market-data` costs $0.01 in USDC over [x402](https://x402.org) (`@x402/express`).
 4. **Window 1.** The keeper ([`keeper/`](../keeper/README.md)) starts watching the vault and tops up the pocket.
    The agent, a stock `@x402/fetch` client with no Capweir code, buys data until its pocket is empty; the next
-   payment is refused and no refill is due. The same client with the SDK's pocket guard installed signs nothing
+   payment is refused and no refill is due. The same client signing through the SDK's pocket guard signs nothing
    at that point and says why: the pocket is short, and when the next window opens. `npm test` runs the guard on
    the stock client against hostile merchants (no network).
 5. **Window 2.** The budget resets; the pocket is topped up again, and the agent pays through the pocket guard.

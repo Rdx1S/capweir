@@ -100,7 +100,7 @@ async function main(): Promise<void> {
     await keeperTick(keeper, 'no refill due');
     await shop(agent, endpoint, 4);
     await keeperTick(keeper, "nothing due: this window's budget is used up");
-    const guard = await pocketGuard(deployment);
+    const guard = await pocketGuard(deployment, keys.agent);
     const guarded = createAgent(keys.agent, guard);
     await refusedBeforeSigning(guarded, endpoint);
 
@@ -173,12 +173,13 @@ async function directRefill(deployment: Deployment, keys: DemoKeys): Promise<voi
   else warn(`a direct refill went through: +${usd(result.amount)}`);
 }
 
-/** The SDK's pocket guard for the agent's pocket: what a budget-aware agent installs on its x402 client. */
-function pocketGuard(deployment: Deployment): Promise<PocketPaymentGuard> {
+/** The SDK's pocket guard for the agent's pocket: a budget-aware agent signs its x402 payments through it. */
+function pocketGuard(deployment: Deployment, agentKey: Hex): Promise<PocketPaymentGuard> {
   return createPocketPaymentGuard({
     client: publicClient,
     pocket: { pocketModule: deployment.pocketModule, safe: deployment.safe, id: POCKET_ID },
     network: NETWORK,
+    signer: privateKeyToAccount(agentKey),
   });
 }
 

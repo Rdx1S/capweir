@@ -252,7 +252,7 @@ contract EscapeHatchModule is EIP712 {
         r.backup = address(0);
         c.pqOwner = backup;
         unchecked {
-            ++c.nonce; // escape-hatch starts the backup key signed before it took over do not count
+            ++c.nonce; // a start the backup key signed for the nonce before it took over does not count
         }
         emit RecoveryExecuted(safe, lost, backup);
         bool ok = ISafe(safe)

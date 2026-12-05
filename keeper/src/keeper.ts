@@ -658,7 +658,9 @@ export class Keeper {
 
   /**
    * readyAt of the vault's pending migration or recovery, or 0n when there is none: one that lapsed (not executed
-   * within the delay after readyAt) counts as none, as on chain, so a new start can be relayed.
+   * within the delay after readyAt) counts as none, as on chain, so a new start can be relayed. Judged by the latest
+   * block's time: a start that lapses only with the next block still counts as pending here, and a restart is relayed
+   * once a block past the lapse exists (on a chain that mines on demand, such as anvil, after the next transaction).
    */
   async #liveReadyAt(client: ReturnType<typeof connect>['client'], safe: Address, which: 'migration' | 'recovery'): Promise<bigint> {
     const module = this.config.escapeHatch;

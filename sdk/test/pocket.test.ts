@@ -398,12 +398,27 @@ describe('the pocket payment guard', () => {
 
   test('holds one nonce however it is spelled', async () => {
     const { guard, pocket, key } = await guarded({ balance: 100_000n, cap: 100_000n });
-    const first = authorization(pocket.now());
-    await guard.signer.signTypedData(first);
-    const shouted = authorization(pocket.now(), { message: { nonce: String(first.message.nonce).toUpperCase().replace('0X', '0x') } });
-    assert.match((await refusal(guard.signer.signTypedData(shouted))).reason, /its nonce is already held/);
+    // Hex letters, so that the spellings differ; the token reads both as the same 32 bytes.
+    const lower = `0x${'ab'.repeat(32)}` as Hex;
+    const upper = `0x${'AB'.repeat(32)}` as Hex;
+    const asking = (nonce: Hex) => authorization(pocket.now(), { message: { nonce } });
+    await guard.signer.signTypedData(asking(upper));
+    assert.match((await refusal(guard.signer.signTypedData(asking(lower)))).reason, /its nonce is already held/);
     assert.equal(key.signed.length, 1);
-    assert.equal(guard.checkpoint().pending[0].nonce, String(first.message.nonce).toLowerCase());
+    assert.equal(guard.checkpoint().pending[0].nonce, lower);
+
+    // A checkpoint is read the same way: a hold restored in another spelling is the same hold, and one nonce listed
+    // in two spellings is refused.
+    const checkpoint = guard.checkpoint();
+    const [entry] = checkpoint.pending;
+    const base = { client: pocket.reader, pocket: POCKET, network: NETWORK, signer: agentKey().signer };
+    const restored = await createPocketPaymentGuard({ ...base, checkpoint: { ...checkpoint, pending: [{ ...entry, nonce: upper }] } });
+    assert.equal(restored.checkpoint().pending[0].nonce, lower);
+    assert.match((await refusal(restored.signer.signTypedData(asking(lower)))).reason, /its nonce is already held/);
+    await assert.rejects(
+      createPocketPaymentGuard({ ...base, checkpoint: { ...checkpoint, pending: [entry, { ...entry, nonce: upper }] } }),
+      /appears twice/,
+    );
   });
 
   test('clears every settled authorization in one look, however many it holds', async () => {

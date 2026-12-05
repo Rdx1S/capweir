@@ -204,11 +204,11 @@ contract PQGuardTest is SafeTestBase {
     }
 
     function test_theEscapeHatchStillMigratesToThePqKeyAlone() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         hatch.initiate(
             address(safe), deadline, _pqSign(pqSecretKey, pqOwner.digest(hatch.initiateDigest(address(safe), deadline)))
         );
-        vm.warp(block.timestamp + ESCAPE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
         hatch.execute(address(safe)); // module transactions do not pass through the guard
         assertEq(safe.getOwners().length, 1);
         assertEq(safe.getThreshold(), 1);

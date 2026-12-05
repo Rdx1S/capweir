@@ -83,7 +83,7 @@ contract PocketModuleTest is SafeTestBase {
         assertEq(pockets.refill(address(safe), ID), 0, "window budget already used");
         assertEq(usdc.balanceOf(agent), 70e6);
 
-        vm.warp(block.timestamp + DAY);
+        vm.warp(vm.getBlockTimestamp() + DAY);
         assertEq(pockets.refillable(address(safe), ID), 30e6);
         assertEq(pockets.refill(address(safe), ID), 30e6, "new window tops the pocket back up");
         assertEq(usdc.balanceOf(agent), CAP);
@@ -168,7 +168,7 @@ contract PocketModuleTest is SafeTestBase {
             assertLe(usdc.balanceOf(agent), CAP);
             uint256 balance = usdc.balanceOf(agent);
             if (balance > 0) _spend(bound(spends[i], 0, balance));
-            vm.warp(block.timestamp + 1 hours);
+            vm.warp(vm.getBlockTimestamp() + 1 hours);
         }
         assertLe(safeBefore - usdc.balanceOf(address(safe)), CAP);
     }
@@ -215,7 +215,7 @@ contract PocketModuleTest is SafeTestBase {
     }
 
     function test_freezeBySig_eoaGuardian() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes32 digest = pockets.freezeDigest(address(safe), deadline);
         pockets.freezeBySig(address(safe), guardian, deadline, _ecdsa(guardianKey, digest));
         assertTrue(pockets.safeFrozen(address(safe)));
@@ -227,7 +227,7 @@ contract PocketModuleTest is SafeTestBase {
         PQOwner pqGuardian = new PQOwner(verifier, publicKey);
         _asSafe(address(pockets), abi.encodeCall(PocketModule.setGuardian, (address(pqGuardian), true)));
 
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes memory sig = _pqSign(secretKey, pqGuardian.digest(pockets.freezeDigest(address(safe), deadline)));
         vm.prank(makeAddr("any-relayer"));
         pockets.freezeBySig(address(safe), address(pqGuardian), deadline, sig);
@@ -235,7 +235,7 @@ contract PocketModuleTest is SafeTestBase {
     }
 
     function test_freezeBySig_cannotBeReplayedAfterUnfreeze() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes memory sig = _ecdsa(guardianKey, pockets.freezeDigest(address(safe), deadline));
         pockets.freezeBySig(address(safe), guardian, deadline, sig);
         _asSafe(address(pockets), abi.encodeCall(PocketModule.unfreeze, ()));
@@ -244,14 +244,14 @@ contract PocketModuleTest is SafeTestBase {
     }
 
     function test_freezeBySig_rejectsExpiredAndNonGuardians() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes memory sig = _ecdsa(guardianKey, pockets.freezeDigest(address(safe), deadline));
         vm.warp(deadline + 1);
         vm.expectRevert(PocketModule.SignatureExpired.selector);
         pockets.freezeBySig(address(safe), guardian, deadline, sig);
 
         (address other, uint256 otherKey) = makeAddrAndKey("other");
-        deadline = block.timestamp + 1 hours;
+        deadline = vm.getBlockTimestamp() + 1 hours;
         sig = _ecdsa(otherKey, pockets.freezeDigest(address(safe), deadline));
         vm.expectRevert(PocketModule.NotAuthorized.selector);
         pockets.freezeBySig(address(safe), other, deadline, sig);

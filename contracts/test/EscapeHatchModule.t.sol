@@ -12,12 +12,12 @@ contract EscapeHatchModuleTest is HybridVaultBase {
     }
 
     function test_migratesToPqOnlyKeepingTheAddress() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes memory sig = _initiateSig(deadline);
         vm.prank(makeAddr("relayer"));
         hatch.initiate(address(safe), deadline, sig);
 
-        vm.warp(block.timestamp + ESCAPE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
         hatch.execute(address(safe));
 
         address[] memory owners = safe.getOwners();
@@ -38,16 +38,16 @@ contract EscapeHatchModuleTest is HybridVaultBase {
     }
 
     function test_ecdsaKeyCannotInitiate() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes memory sig = _ecdsa(aliceKey, hatch.initiateDigest(address(safe), deadline));
         vm.expectRevert(EscapeHatchModule.InvalidSignature.selector);
         hatch.initiate(address(safe), deadline, sig);
     }
 
     function test_executeWaitsForTheDelay() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         hatch.initiate(address(safe), deadline, _initiateSig(deadline));
-        vm.warp(block.timestamp + ESCAPE_DELAY - 1);
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY - 1);
         vm.expectRevert(EscapeHatchModule.TooEarly.selector);
         hatch.execute(address(safe));
     }
@@ -68,7 +68,7 @@ contract EscapeHatchModuleTest is HybridVaultBase {
     }
 
     function test_cancelNeedsBothKeys() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes memory sig = _initiateSig(deadline);
         hatch.initiate(address(safe), deadline, sig);
 
@@ -79,7 +79,7 @@ contract EscapeHatchModuleTest is HybridVaultBase {
 
         // The owner holding both keys cancels it through the Safe.
         assertTrue(_execHybrid(address(hatch), 0, abi.encodeCall(EscapeHatchModule.cancel, ())));
-        vm.warp(block.timestamp + ESCAPE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
         vm.expectRevert(EscapeHatchModule.NotPending.selector);
         hatch.execute(address(safe));
 
@@ -89,13 +89,13 @@ contract EscapeHatchModuleTest is HybridVaultBase {
     }
 
     function test_initiateRejectsExpiredAndDuplicate() public {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes memory sig = _initiateSig(deadline);
         vm.warp(deadline + 1);
         vm.expectRevert(EscapeHatchModule.SignatureExpired.selector);
         hatch.initiate(address(safe), deadline, sig);
 
-        deadline = block.timestamp + 1 hours;
+        deadline = vm.getBlockTimestamp() + 1 hours;
         hatch.initiate(address(safe), deadline, _initiateSig(deadline));
         vm.expectRevert(EscapeHatchModule.AlreadyPending.selector);
         hatch.initiate(address(safe), deadline, sig);

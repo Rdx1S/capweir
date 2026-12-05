@@ -29,6 +29,11 @@ contract Bytes32OnlySigner {
 /// @notice The backup post-quantum key. Kept offline and not an owner, it approves nothing day to day; when the
 ///         PQ key is lost it replaces it after the escape hatch's delay, unless the owner holding both keys cancels.
 contract BackupRecoveryTest is HybridVaultBase {
+    string internal constant COMPACT_SIGNER = "../tools/slh-dsa/target/release/slhdsa";
+    string internal constant COMPACT_SET = "sha2-128-24";
+    /// The compact key's public XMSS nodes, written by keygen: with them a signature skips rebuilding the tree.
+    string internal constant COMPACT_CACHE = "../tools/slh-dsa/target/compact-backup.cache";
+
     PQOwner internal backup;
     bytes internal backupSecretKey;
     address internal bob = makeAddr("bob");
@@ -388,12 +393,66 @@ contract BackupRecoveryTest is HybridVaultBase {
         hatch.initiate(address(safe), deadline, fresh);
     }
 
-    function test_aBackupMayUseTheCompactParameterSet() public {
-        // Another verifier for the backup, so that a fault in one scheme does not lock both keys.
+    function test_aPqOwnerOfTheCompactSetCanBeNamed() public {
+        // The checks a backup must pass when it is named hold for the compact verifier too (no signature is made).
         PQOwner compact = new PQOwner(new SlhDsaSha2_128_24Verifier(), keccak256("compact backup key"));
         assertTrue(_execHybrid(address(hatch), 0, abi.encodeCall(EscapeHatchModule.setBackup, (address(compact)))));
         (address slot,,) = hatch.recoveries(address(safe));
         assertEq(slot, address(compact));
+    }
+
+    /// @dev Another parameter set for the backup, so that a fault in one scheme does not lock both keys: a compact
+    ///      (SP 800-230 draft) key recovers a vault whose PQOwner is SLH-DSA-SHA2-128s, then signs for it. Keys and
+    ///      signatures come from the Rust signer (tools/slh-dsa); skipped when it is not built. Expect ~6 s.
+    function test_aBackupOfTheCompactSetRecoversTheVaultAndSignsForIt() public {
+        (bool built, bytes32 publicKey, bytes memory secretKey) = _compactKey();
+        if (!built) return;
+        PQOwner compact = new PQOwner(new SlhDsaSha2_128_24Verifier(), publicKey);
+        assertTrue(_execHybrid(address(hatch), 0, abi.encodeCall(EscapeHatchModule.setBackup, (address(compact)))));
+
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
+        bytes memory start = _compactSign(secretKey, compact.digest(hatch.recoverDigest(address(safe), deadline)));
+        assertEq(start.length, 3856);
+        hatch.initiateRecovery(address(safe), deadline, start);
+        vm.warp(_pendingRecovery());
+        hatch.executeRecovery(address(safe));
+        assertTrue(safe.isOwner(address(compact)));
+        assertFalse(safe.isOwner(address(pqOwner)));
+        (address named,,,) = hatch.configs(address(safe));
+        assertEq(named, address(compact));
+
+        // ECDSA AND the compact key approve transactions; the lost key no longer does.
+        bytes32 txHash = _txHash(safe, bob, 1 ether, "");
+        OwnerSig memory compactSig = OwnerSig(address(compact), true, _compactSign(secretKey, compact.digest(txHash)));
+        bytes memory signatures = _pack(_two(OwnerSig(alice, false, _ecdsa(aliceKey, txHash)), compactSig));
+        assertTrue(_exec(safe, bob, 1 ether, "", signatures));
+        assertEq(bob.balance, 1 ether);
+        txHash = _txHash(safe, bob, 1 ether, "");
+        OwnerSig memory lostSig = _pqSafeSig(txHash);
+        signatures = _pack(_two(OwnerSig(alice, false, _ecdsa(aliceKey, txHash)), lostSig));
+        vm.expectRevert(bytes("GS026"));
+        _exec(safe, bob, 1 ether, "", signatures);
+    }
+
+    /// @return built false when the Rust signer is missing (the test is then skipped).
+    function _compactKey() internal returns (bool built, bytes32 publicKey, bytes memory secretKey) {
+        bytes memory seed = abi.encodePacked(keccak256("compact-backup"), bytes16(keccak256("compact-backup#2")));
+        string[] memory cmd = new string[](7);
+        (cmd[0], cmd[1], cmd[2], cmd[3], cmd[4]) = (COMPACT_SIGNER, "keygen", COMPACT_SET, vm.toString(seed), "abi");
+        (cmd[5], cmd[6]) = ("--cache", COMPACT_CACHE);
+        try vm.ffi(cmd) returns (bytes memory keys) {
+            (publicKey, secretKey) = abi.decode(keys, (bytes32, bytes));
+            return (true, publicKey, secretKey);
+        } catch {
+            vm.skip(true, "build tools/slh-dsa first: cargo build --release");
+        }
+    }
+
+    function _compactSign(bytes memory secretKey, bytes32 message) internal returns (bytes memory) {
+        string[] memory cmd = new string[](8);
+        (cmd[0], cmd[1], cmd[2], cmd[3]) = (COMPACT_SIGNER, "sign", COMPACT_SET, vm.toString(secretKey));
+        (cmd[4], cmd[5], cmd[6], cmd[7]) = (vm.toString(message), "det", "--cache", COMPACT_CACHE);
+        return vm.ffi(cmd);
     }
 
     function test_namingTheBackupAgainOrReconfiguringConsumesUnsentSignatures() public {

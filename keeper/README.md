@@ -113,7 +113,8 @@ recovery nonce is in `npm run status`) and the backup's own PQOwner address in `
 `rejected` with the revert reason from the simulation (nothing sent), or `pending` (HTTP 202) when the transaction
 is not mined even at raised fees; asking again reports on that transaction instead of sending another. Requests are
 simulated before they join the transaction queue, so bad ones never delay a good one, and identical requests in
-flight share one answer.
+flight share one answer. A migration or recovery that lapsed unexecuted no longer counts as pending, so a new start is
+relayed; the keeper judges that by the latest block's time, so right at the lapse ask again after the next block.
 
 A freeze signature stays valid until the vault's next unfreeze or its deadline. It can therefore be signed ahead of
 time with a far deadline and kept ready: pulling the brake is then one request, without unlocking the offline key.

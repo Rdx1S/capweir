@@ -131,6 +131,9 @@ export async function deploy(rpcUrl: string) {
   const pqKeys = generatePQKeyPair(seed);
   const verifier = await create('SlhDsaSha2_128sVerifier');
   const pqOwner = await create('PQOwner', [verifier, pqKeys.publicKey]);
+  const backupSeed = slice(concatHex([keccak256(toBytes('keeper-backup-a')), keccak256(toBytes('keeper-backup-b'))]), 0, 48);
+  const backupKeys = generatePQKeyPair(backupSeed);
+  const backupOwner = await create('PQOwner', [verifier, backupKeys.publicKey]);
   const pocketModule = await create('PocketModule');
   const escapeHatch = await create('EscapeHatchModule');
   const pqGuard = await create('PQGuard', [escapeHatch]);
@@ -149,6 +152,8 @@ export async function deploy(rpcUrl: string) {
     deployer,
     owner,
     pqOwner,
+    /** A second PQOwner, kept out of the owners: the backup key of vaults created with `{ backup: true }`. */
+    backupOwner,
     pocketModule,
     escapeHatch,
     pqGuard,
@@ -157,12 +162,13 @@ export async function deploy(rpcUrl: string) {
 
     /** A Safe owned by {owner, PQOwner} with threshold 1 (so tests sign with the ECDSA key alone, which the keeper
      *  reports as `ecdsa-quorum`), both modules
-     *  enabled, the escape hatch armed with a one-day delay and both owners as guardians. */
-    async createVault(): Promise<Address> {
+     *  enabled, the escape hatch armed with a one-day delay and both owners as guardians; with `backup`, the
+     *  backup key named too. */
+    async createVault({ backup = false } = {}): Promise<Address> {
       const setupData = encodeFunctionData({
         abi: abis.setup,
         functionName: 'setup',
-        args: [pocketModule, escapeHatch, pqOwner, 86_400, [owner.address, pqOwner], zeroAddress],
+        args: [pocketModule, escapeHatch, pqOwner, 86_400, backup ? backupOwner : zeroAddress, [owner.address, pqOwner], zeroAddress],
       });
       const initializer = encodeFunctionData({
         abi: abis.safe,
@@ -279,6 +285,17 @@ export async function deploy(rpcUrl: string) {
         args: [safe, deadline],
       })) as Hex;
       return signForPQOwner(pqKeys.secretKey, { chainId: foundry.id, pqOwner, hash });
+    },
+
+    /** The backup key's signature over Recover(safe, nonce, deadline). */
+    async recoverSignature(safe: Address, deadline: bigint): Promise<Hex> {
+      const hash = (await client.readContract({
+        address: escapeHatch,
+        abi: abis.hatch,
+        functionName: 'recoverDigest',
+        args: [safe, deadline],
+      })) as Hex;
+      return signForPQOwner(backupKeys.secretKey, { chainId: foundry.id, pqOwner: backupOwner, hash });
     },
 
     async transactionCount(address: Address): Promise<number> {

@@ -34,6 +34,11 @@ export function duration(seconds: number): string {
   return parts.join(' ');
 }
 
+/** "in 3h 20m" while `at` is ahead of `now`, "already" once it has passed. */
+export function until(at: number, now: number): string {
+  return at > now ? `in ${duration(at - now)}` : 'already';
+}
+
 export function utc(unixSeconds: number): string {
   return `${new Date(unixSeconds * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }

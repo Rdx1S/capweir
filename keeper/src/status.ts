@@ -37,10 +37,21 @@ export async function statusReport(keeper: Keeper, snapshot: Snapshot): Promise<
         ? 'NOT configured'
         : `PQOwner ${hatch.pqOwner}${hatch.pqOwnerIsOwner ? '' : ' (NOT an owner)'} · delay ${duration(hatch.delay)} · nonce ${hatch.nonce}`;
     lines.push(`  escape hatch  ${armed}`);
-    if (hatch.readyAt !== 0) {
-      const when = hatch.readyAt > snapshot.time ? `in ${duration(hatch.readyAt - snapshot.time)}` : 'now';
-      lines.push(`                MIGRATION PENDING: anyone can execute it from ${utc(hatch.readyAt)} (${when})`);
-    }
+    const pending = (readyAt: number, label: string, effect: string) => {
+      if (readyAt === 0) return;
+      const lapsesAt = readyAt + hatch.delay;
+      if (snapshot.time > lapsesAt) {
+        lines.push(`                ${label} LAPSED at ${utc(lapsesAt)}: not executed in time; it can be started again`);
+        return;
+      }
+      const when = readyAt > snapshot.time ? `in ${duration(readyAt - snapshot.time)}` : 'now';
+      lines.push(`                ${label} PENDING: anyone can ${effect} from ${utc(readyAt)} (${when}) until ${utc(lapsesAt)}`);
+    };
+    pending(hatch.readyAt, 'MIGRATION', 'execute it');
+    lines.push(
+      `  backup key    ${hatch.backup === zeroAddress ? 'none: losing the PQOwner\'s key would lock the vault' : `${hatch.backup} · nonce ${hatch.recoveryNonce}`}`,
+    );
+    pending(hatch.recoveryReadyAt, 'RECOVERY', 'make it the PQOwner');
     for (const [token, balance] of view.vault) {
       const shown = balance === undefined ? `cannot read ${token}` : tokenAmount(balance, await keeper.token(token));
       lines.push(`  vault         ${shown}`);

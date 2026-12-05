@@ -92,7 +92,7 @@ outstanding freeze signatures.
 
 Relaying: a freeze signature names the Safe, the current freeze nonce and a deadline, so it dies at the next
 unfreeze or at its deadline; before then, replaying it only repeats a freeze. An escape-hatch signature is consumed
-by its initiation (nonce) and also carries a deadline. A relayer simulates each call (`eth_call`) before sending it
+by its initiation (nonce) and also carries a deadline, and so is a recovery signature. A relayer simulates each call (`eth_call`) before sending it
 and skips a freeze when the vault is already frozen, so invalid, expired or replayed signatures cost it an RPC
 request, not gas. The keeper relays this way.
 
@@ -100,11 +100,40 @@ request, not gas. The keeper relays this way.
 
 - `initiate`: post-quantum signature only, relayable, starts a delay of at least one day.
 - `cancel`: Safe transaction, so both keys.
-- `execute`: anyone after the delay; removes every owner except the PQOwner and sets the threshold to 1.
+- `execute`: anyone after the delay, for one more delay; removes every owner except the PQOwner and sets the
+  threshold to 1. Not executed in that window, the migration lapses and must be started again, so a start that
+  could not run (the module disabled, a guard in its way) never runs weeks later by surprise.
+- `configure`: Safe transaction; also consumes every start signed for the old configuration and never relayed.
 
 A quantum attacker cannot start or cancel the migration. A classical thief who copied the PQ key can start it;
 the keeper alerts on `Initiated` and reminds until the delay ends, and the owner cancels with both keys and rotates
 the PQ key.
+
+The same module recovers from a lost PQ key, which would otherwise lock the vault: with threshold 2 of {ECDSA,
+PQOwner}, or with PQGuard, every Safe transaction needs it, and so does the escape hatch.
+
+- `setBackup`: Safe transaction; names a backup PQOwner that is not an owner of the Safe, or none. It must answer
+  both ERC-1271 forms (Safe 1.4.1 calls one, 1.5.0 the other) and refuse an empty signature, checked when it is
+  named. Its key approves no transaction, so it stays offline (paper, a hardware token, an air-gapped machine with
+  `tools/slh-dsa`), and its PQOwner may use another verifier or parameter set, so that one fault does not lock both
+  keys. Naming a backup, even the same one again, consumes the recovery starts signed before.
+- `initiateRecovery`: the backup key's signature over Recover(safe, nonce, deadline), relayable, starts the same
+  delay.
+- `cancelRecovery`: Safe transaction, so both keys. `setBackup` and `configure` also clear a pending recovery.
+- `executeRecovery`: anyone after the delay, for one more delay, unless a migration is pending; swaps the PQOwner
+  for the backup among the owners and in the module's config, which PQGuard reads, and empties the backup slot.
+
+The escape hatch comes first: a recovery does not run while a migration is pending, and a migration that runs drops
+a pending recovery. So the backup never weakens the way out. An owner who lost the ECDSA key escapes with the PQ key
+even if a thief copied the backup and started a recovery before them; a thief holding the PQ key wins as before,
+backup or not. The backup helps when the PQ key is lost and nobody else holds it.
+
+The backup can only take the PQ key's place, so the vault still needs ECDSA and a PQ key day to day. A quantum
+attacker cannot start or cancel a recovery. A thief who copied the backup can start one; the keeper alerts on
+`RecoveryInitiated`, and an owner holding both day-to-day keys cancels it and names a new backup. With both
+day-to-day keys lost, the backup recovers and then starts the escape hatch: two delays to PQ-only ownership. After a
+recovery the module knows nothing of the pockets' guardians: if the lost key was a guardian, revoke it, make the new
+PQOwner one if the vault should keep a relayable post-quantum brake, and name a new backup.
 
 ### Keeper
 
@@ -112,8 +141,9 @@ An off-chain service (`keeper/`) with a gas key and no authority. It refills poc
 transaction (`minRefill`, 25% of the cap by default) and right after a window resets, which makes short windows
 practical. It turns module and Safe events into alerts, and reads each vault's state at the same block: that
 catches changes whose events were lost (owners, modules, guards, fallback handler, pockets, brakes) and what no
-event shows: a pending migration (reminders until it can run), an escape hatch that can no longer run, a vault that
-cannot fund its pockets, a failing refill. It relays freeze and escape-hatch signatures as described above, and
+event shows: a pending migration or recovery (reminders until it can run), an escape hatch that can no longer run,
+a vault that cannot fund its pockets, a failing refill. It relays freeze, escape-hatch and recovery signatures as
+described above, and
 re-sends a transaction that is not mined at higher fees, brakes first. Each vault has its own cursor in a state
 file, so a restarted keeper reports what it missed, once. A stopped or compromised keeper only stops refills and
 alerts, so its `/health` endpoint should be watched from elsewhere.
@@ -157,11 +187,14 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
 
   A lost credential id or tree cache is not a lost key: `recoverPasskeyRootKey` lets the user pick the passkey and
   rebuilds both from the public key on chain (about 16 s), and the derivation is documented in `passkey.ts` so a
-  native CTAP2 tool can recover the seed from a security key. Losing the passkey itself loses the key: keep the seed
-  backed up offline for a vault's root.
-- **One PQ key for liveness.** With PQGuard every Safe transaction needs the PQ key, and so does the escape hatch.
-  Losing the key, or a verifier that stops working, leaves the vault with what is already in its pockets; keep the
-  PQ key backed up as carefully as the funds. The guard accepts only the escape hatch's PQOwner, not a backup one.
+  native CTAP2 tool can recover the seed from a security key. Losing the passkey itself loses the key: name a backup
+  key for a vault's root (see EscapeHatchModule), or keep the seed backed up offline.
+- **A backup key for liveness.** Every Safe transaction needs the PQ key, and so does the escape hatch. Without a
+  backup key, losing it, or a verifier that stops working, leaves the vault with what is already in its pockets.
+  With one, a recovery takes the escape hatch's delay, during which the vault is as stuck as before; the guard
+  accepts only the escape hatch's PQOwner, never the backup directly. A leaked backup can start a recovery that an
+  owner holding both day-to-day keys cancels, and it can never beat the escape hatch; with one of those keys lost,
+  the owner must still treat it as a key to replace, like a leaked PQ key.
 - **Signatures beyond the threshold.** The Safe checks the first `threshold` signatures in owner order, so tooling
   that sends every confirmation it has can leave the PQOwner's out of them. Pack exactly `threshold` with the
   PQOwner in (`packSafeSignatures(sigs, { threshold, required: pqOwner })` in the SDK). PQGuard, like the rest of

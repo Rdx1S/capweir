@@ -25,8 +25,10 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
   after(() => anvil?.stop());
 
   /** A fresh vault holding `fund` tokens, one pocket for an agent, and a keeper with its own gas account. */
-  async function setup(opts: { fund?: bigint; extra?: Record<string, unknown>; receiptTimeoutMs?: number } = {}) {
-    const safe = await chain.createVault();
+  async function setup(
+    opts: { fund?: bigint; extra?: Record<string, unknown>; receiptTimeoutMs?: number; backup?: boolean } = {},
+  ) {
+    const safe = await chain.createVault({ backup: opts.backup });
     await chain.mint(safe, opts.fund ?? parseEther('1000'));
     const agent = await chain.account();
     const id = await chain.setPocket(safe, 'research-agent', agent.address, CAP, HOUR);
@@ -144,6 +146,122 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     await chain.execSafe(safe, chain.escapeHatch, chain.hatchCall('cancel'));
     await keeper.tick();
     assert.deepEqual(kinds(notifier.take()), ['Cancelled']);
+  });
+
+  test('relays a recovery to the backup key, raises it as critical, reminds, and reports the cancel and the swap', async () => {
+    const { keeper, notifier, safe } = await setup({ backup: true });
+    await keeper.tick();
+    const first = notifier.take();
+    assert.match(first.find((a) => a.kind === 'watching')?.message ?? '', /, backup key 0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4}, /);
+    assert.match(await statusReport(keeper, await keeper.status()), /backup key {4}0x[0-9a-fA-F]{40} · nonce \d+/);
+
+    const deadline = (await chain.now()) + 3600n;
+    const signature = await chain.recoverSignature(safe, deadline);
+    // The PQOwner's own key cannot start a recovery, and the backup's signature is not an escape-hatch start.
+    const primary = await chain.initiateSignature(safe, deadline);
+    assert.deepEqual(await keeper.relayRecover({ safe, deadline, signature: primary }), { status: 'rejected', reason: 'InvalidSignature()' });
+    assert.deepEqual(await keeper.relayInitiate({ safe, deadline, signature }), { status: 'rejected', reason: 'InvalidSignature()' });
+    assert.equal((await keeper.relayRecover({ safe, deadline, signature })).status, 'sent');
+    assert.equal((await keeper.relayRecover({ safe, deadline, signature })).status, 'already-pending');
+
+    await keeper.tick();
+    let alerts = notifier.take().filter((a) => a.kind !== 'Refilled');
+    assert.deepEqual(kinds(alerts), ['RecoveryInitiated']); // not reported a second time by the state check
+    assert.equal(alerts[0].severity, 'critical');
+    assert.match(alerts[0].message, /RECOVERY STARTED\. From .* \(in (1d|23h 59m)\) anyone can make the backup key 0x.* the PQOwner/);
+    assert.match(await statusReport(keeper, await keeper.status()), /RECOVERY PENDING: anyone can make it the PQOwner from /);
+
+    // 13 hours later the 12-hour reminder is due, once.
+    await chain.advance(13 * HOUR);
+    await keeper.tick();
+    alerts = notifier.take();
+    assert.deepEqual(kinds(alerts), ['recovery-reminder']);
+    assert.match(alerts[0].message, /(11h|10h 59m) left before anyone can execute the pending recovery to the backup key/);
+    await keeper.tick();
+    assert.deepEqual(notifier.take(), []);
+
+    // The owner cancels it with the Safe; the backup starts again, and this time nobody stops it.
+    await chain.execSafe(safe, chain.escapeHatch, chain.hatchCall('cancelRecovery'));
+    await keeper.tick();
+    assert.deepEqual(kinds(notifier.take()), ['RecoveryCancelled']);
+    const again = (await chain.now()) + 3600n;
+    assert.equal((await keeper.relayRecover({ safe, deadline: again, signature: await chain.recoverSignature(safe, again) })).status, 'sent');
+    await chain.advance(86_400);
+    const anyone = await chain.account();
+    await chain.sendAs(anyone.key, chain.escapeHatch, chain.hatchCall('executeRecovery', [safe]));
+    await keeper.tick();
+    alerts = notifier.take().filter((a) => a.kind !== 'Refilled');
+    // The second start and its execution came between two passes: both are reported, then the owner swap.
+    assert.deepEqual(kinds(alerts), ['RecoveryInitiated', 'RecoveryExecuted', 'RemovedOwner', 'AddedOwner']);
+    assert.match(alerts[0].message, /RECOVERY STARTED\. From .* \(already\) anyone can make/);
+    const swap = alerts[1];
+    assert.equal(swap.severity, 'critical');
+    assert.match(swap.message, /recovery executed: the backup key 0x.* replaced the PQOwner 0x.*\. Name a new backup/);
+    const status = await keeper.status();
+    const lower = (addresses: readonly Address[]) => addresses.map((a) => a.toLowerCase());
+    assert.equal(status.safes[0].hatch.pqOwner.toLowerCase(), chain.backupOwner.toLowerCase());
+    assert.equal(status.safes[0].hatch.backup, '0x0000000000000000000000000000000000000000');
+    assert.ok(lower(status.safes[0].owners).includes(chain.backupOwner.toLowerCase()));
+    assert.ok(!lower(status.safes[0].owners).includes(chain.pqOwner.toLowerCase()));
+    await keeper.tick();
+    assert.deepEqual(notifier.take().filter((a) => a.kind !== 'Refilled'), [], 'the state check agrees with the events');
+  });
+
+  test('a migration and a recovery not executed in time are reported as lapsed, once, and never as pending again', async () => {
+    const { keeper, notifier, safe, config } = await setup({ backup: true });
+    await keeper.tick();
+    notifier.take();
+    const deadline = (await chain.now()) + 3600n;
+    assert.equal((await keeper.relayRecover({ safe, deadline, signature: await chain.recoverSignature(safe, deadline) })).status, 'sent');
+    assert.equal((await keeper.relayInitiate({ safe, deadline, signature: await chain.initiateSignature(safe, deadline) })).status, 'sent');
+    await keeper.tick();
+    assert.deepEqual(kinds(notifier.take().filter((a) => a.kind !== 'Refilled')), ['RecoveryInitiated', 'Initiated']);
+
+    // Nobody executes either: a day to readiness, a day to run, then they lapse.
+    await chain.advance(2 * 86_400 + 60);
+    await keeper.tick();
+    const lapsed = notifier.take().filter((a) => a.kind !== 'Refilled');
+    assert.deepEqual(kinds(lapsed).sort(), ['migration-lapsed', 'recovery-lapsed']);
+    for (const alert of lapsed) {
+      assert.equal(alert.severity, 'info');
+      assert.match(alert.message, /was not executed by .* and has lapsed: nobody can execute it any more/);
+    }
+    await keeper.tick();
+    assert.deepEqual(notifier.take().filter((a) => a.kind !== 'Refilled'), []);
+    const status = await statusReport(keeper, await keeper.status());
+    assert.match(status, /MIGRATION LAPSED at /);
+    assert.match(status, /RECOVERY LAPSED at /);
+
+    // A keeper that looks for the first time reports them as lapsed, not as pending.
+    const fresh = new MemoryNotifier();
+    const other = await Keeper.create({ ...config, stateFile: `${config.stateFile}.fresh` }, { notifier: fresh, pollingInterval: 50 });
+    await other.tick();
+    const first = kinds(fresh.take());
+    assert.ok(first.includes('migration-lapsed') && first.includes('recovery-lapsed'), first.join(', '));
+    assert.ok(!first.includes('migration-pending') && !first.includes('recovery-pending'), first.join(', '));
+  });
+
+  test('a first look reports a pending recovery; a restarted keeper reports a backup change it missed', async () => {
+    const safe = await chain.createVault({ backup: true });
+    const deadline = (await chain.now()) + 3600n;
+    const relayer = await chain.account();
+    await chain.sendAs(relayer.key, chain.escapeHatch, chain.hatchCall('initiateRecovery', [safe, deadline, await chain.recoverSignature(safe, deadline)]));
+    const config = chain.config(safe, { safes: [{ address: safe, label: 'treasury' }] });
+    const notifier = new MemoryNotifier();
+    const start = () => Keeper.create(config, { notifier, pollingInterval: 50 });
+    await (await start()).tick();
+    const first = notifier.take();
+    assert.deepEqual(kinds(first), ['recovery-pending', 'watching', 'ecdsa-quorum']);
+    assert.equal(first[0].severity, 'critical');
+
+    // While no keeper runs, the owner names no backup any more (which also clears the pending recovery). The
+    // restarted keeper reports both from the events, and its state check adds nothing.
+    await chain.execSafe(safe, chain.escapeHatch, chain.hatchCall('setBackup', ['0x0000000000000000000000000000000000000000']));
+    const keeper = await start();
+    await keeper.tick();
+    assert.deepEqual(kinds(notifier.take()), ['RecoveryCancelled', 'BackupSet']);
+    await keeper.tick();
+    assert.deepEqual(notifier.take(), []);
   });
 
   test('a first run reports the current state and learns pockets; a restarted keeper reports what it missed, once', async () => {
@@ -473,8 +591,10 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
       assert.equal(sent.status, 200);
       assert.equal((await sent.json()).status, 'sent');
       assert.deepEqual(await (await post('/relay/freeze', body)).json(), { status: 'already-frozen' });
-      const unwatched = await post('/relay/initiate', JSON.stringify({ safe: randomAddress(), deadline: '1', signature: '0x01' }));
+      // /relay/initiate is exercised by the daemon test; recovery starts take the same checks.
+      const unwatched = await post('/relay/recover', JSON.stringify({ safe: randomAddress(), deadline: '1', signature: '0x01' }));
       assert.equal(unwatched.status, 422);
+      assert.deepEqual(await unwatched.json(), { status: 'rejected', reason: 'this keeper does not watch that Safe' });
       assert.equal((await post('/relay/freeze', body)).status, 429); // the seventh request this minute
       assert.equal((await fetch(`${server.url}/elsewhere`)).status, 404);
     } finally {

@@ -18,10 +18,10 @@ into an agent treasury:
 | **Hybrid root** (`PQOwner` + an SLH-DSA verifier) | Every Safe transaction needs a hardware-wallet ECDSA signature **and** a NIST FIPS 205 SLH-DSA signature verified on-chain. A classical attacker must steal both keys; a quantum attacker who derives the ECDSA key still cannot move funds. Two parameter sets: standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which caps a key at 2^24 signatures. |
 | **Pockets** (`PocketModule`) | Each agent spends from its own hot wallet, which the vault tops up to at most `cap`, by at most `cap` per window. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent loses at most its pocket. |
 | **One-key brakes** | Any guardian can freeze every pocket: an ECDSA key directly, or the post-quantum key through a signed message any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full hybrid threshold. |
-| **Escape hatch** (`EscapeHatchModule`) | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. The Safe keeps its address and positions. Cancelling needs both keys. |
+| **Escape hatch and backup key** (`EscapeHatchModule`) | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. When the PQ key is lost, a backup PQ key, kept offline and not an owner, starts a timelocked recovery that puts it in the lost key's place (PQGuard follows); the escape hatch always comes first. The Safe keeps its address and positions. Cancelling either needs both keys; a start not executed in time lapses. |
 | **Multisig guard** (`PQGuard`) | For treasuries with several ECDSA owners: every Safe transaction must count the PQOwner's signature among the signatures the Safe checks, so ECDSA owners alone cannot meet the threshold even with all their keys derived. Rotating the PQ key repoints the escape hatch in the same transaction. The vault keeps no fallback handler, which would sign for it (ERC-1271) without the guard; the guard and VaultSetup refuse one. |
-| **One-transaction setup** (`VaultSetup`) | The Safe is born with both modules enabled, the escape hatch armed, the guardians registered and, for a multisig, PQGuard installed. |
-| **Keeper** ([`keeper/`](keeper/README.md)) | Tops pockets up as their windows reset; alerts on freezes, escape-hatch starts, budget, owner and module changes, with reminders until a pending migration can run; relays post-quantum signatures after simulating them. It holds a gas key and no authority over funds. |
+| **One-transaction setup** (`VaultSetup`) | The Safe is born with both modules enabled, the escape hatch armed, the backup key named, the guardians registered and, for a multisig, PQGuard installed. |
+| **Keeper** ([`keeper/`](keeper/README.md)) | Tops pockets up as their windows reset; alerts on freezes, escape-hatch and recovery starts, budget, owner and module changes, with reminders until a pending migration or recovery can run; relays post-quantum signatures after simulating them. It holds a gas key and no authority over funds. |
 
 The rule behind the authority model: **removing power takes one key, adding power takes both.**
 
@@ -101,7 +101,7 @@ sdk/                        TypeScript SDK (viem + noble-post-quantum)
   src/passkey.ts            a root key held by a passkey (WebAuthn PRF): nothing secret is stored
   wasm/                     the signer module, built from tools/slh-dsa/wasm by scripts/build-wasm.ts
   src/safe.ts               Safe signature packing (ECDSA + contract signatures)
-  src/messages.ts           EIP-712 digests for freezing and the escape hatch
+  src/messages.ts           EIP-712 digests for freezing, the escape hatch and recovery
   scripts/ffi.ts            bridge used by Foundry tests (vm.ffi)
   scripts/gen-fixtures.ts   known-answer vectors for the 128s verifier (noble)
   scripts/gen-fixtures-128-24.ts  vectors for the compact verifier (Rust signer, checked against noble on 128s)

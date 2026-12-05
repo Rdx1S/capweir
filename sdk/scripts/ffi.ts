@@ -1,7 +1,7 @@
 // Bridge for Foundry tests: `vm.ffi(["node", "../sdk/scripts/ffi.ts", <command>, ...args])`.
 // Every command prints a single 0x-prefixed hex string, which forge decodes into bytes.
 import { type Address, type Hex, encodeAbiParameters } from 'viem';
-import { freezeDigest, initiateDigest } from '../src/messages.ts';
+import { freezeDigest, initiateDigest, recoverDigest } from '../src/messages.ts';
 import { generatePQKeyPair, pqOwnerDigest, signPQ } from '../src/pq.ts';
 import { type OwnerSignature, packSafeSignatures } from '../src/safe.ts';
 
@@ -21,7 +21,8 @@ function run(): Hex {
       // owner-digest <chainId> <pqOwner> <hash> -> bytes32
       return pqOwnerDigest({ chainId: BigInt(args[0]), pqOwner: args[1] as Address, hash: args[2] as Hex });
     case 'freeze-digest':
-    case 'initiate-digest': {
+    case 'initiate-digest':
+    case 'recover-digest': {
       // <command> <chainId> <module> <safe> <nonce> <deadline> -> bytes32
       const message = {
         chainId: BigInt(args[0]),
@@ -30,7 +31,8 @@ function run(): Hex {
         nonce: BigInt(args[3]),
         deadline: BigInt(args[4]),
       };
-      return command === 'freeze-digest' ? freezeDigest(message) : initiateDigest(message);
+      if (command === 'freeze-digest') return freezeDigest(message);
+      return command === 'initiate-digest' ? initiateDigest(message) : recoverDigest(message);
     }
     case 'pack': {
       // pack <signer> <ecdsa|contract> <data> [<signer> <kind> <data> ...] -> packed Safe signatures

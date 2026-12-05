@@ -33,7 +33,8 @@ interface IEscapeHatchConfigs {
 ///         attacker who derives enough ECDSA keys to meet the threshold moves funds and removes the modules; with it,
 ///         every Safe transaction must count the PQOwner's signature among the `threshold` signatures the Safe
 ///         checks. The tested hybrid setup (one ECDSA owner and the PQOwner, threshold 2) does not need it.
-/// @dev The vault's PQOwner is the one its EscapeHatchModule names: one place to change when the key is rotated.
+/// @dev The vault's PQOwner is the one its EscapeHatchModule names: one place to change when the key is rotated, and
+///      the place a recovery to the backup key changes.
 ///      After every Safe transaction the guard checks that this PQOwner is still an owner and can still sign (a
 ///      contract, not an account whose key could be derived), so a transaction that swaps it must point the escape
 ///      hatch at the new one in the same batch. It also checks that the Safe has no fallback handler: Safe's

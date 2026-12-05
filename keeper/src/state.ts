@@ -20,8 +20,14 @@ export interface Observed {
   frozen: boolean;
   /** readyAt of the pending escape-hatch migration; 0 when none is pending. */
   migrationReadyAt: number;
-  /** Reminder offsets (seconds before readyAt) already sent for that migration. */
+  /** Reminder offsets (seconds before readyAt) already sent for that migration; -1 once its lapse was reported. */
   reminded: number[];
+  /** readyAt of the pending recovery to the backup key; 0 when none is pending. Absent in older state files. */
+  recoveryReadyAt?: number;
+  /** Reminder offsets already sent for that recovery. */
+  recoveryReminded?: number[];
+  /** The backup post-quantum key the escape hatch names; the zero address when none. Absent in older state files. */
+  backup?: Address;
   /** Sorted, checksummed. */
   owners: Address[];
   threshold: number;

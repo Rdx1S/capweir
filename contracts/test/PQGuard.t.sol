@@ -68,7 +68,7 @@ contract PQGuardTest is SafeTestBase {
 
     function _treasury(address guard_) internal returns (Safe) {
         bytes memory setupData = abi.encodeCall(
-            VaultSetup.setup, (pockets, hatch, address(pqOwner), ESCAPE_DELAY, new address[](0), guard_)
+            VaultSetup.setup, (pockets, hatch, address(pqOwner), ESCAPE_DELAY, address(0), new address[](0), guard_)
         );
         return _createSafe(_owners(), 3, address(vaultSetup), setupData);
     }
@@ -219,6 +219,37 @@ contract PQGuardTest is SafeTestBase {
         assertEq(bob.balance, 1 ether);
     }
 
+    function test_aRecoveryToTheBackupKeyRepointsTheGuard() public {
+        (bytes32 backupPublicKey, bytes memory backupSecretKey) = _pqKeygen("treasury-backup");
+        PQOwner backup = new PQOwner(verifier, backupPublicKey);
+        bytes memory name = abi.encodeCall(EscapeHatchModule.setBackup, (address(backup)));
+        assertTrue(_exec(safe, address(hatch), 0, name, _sigs(_txHash(safe, address(hatch), 0, name), 2, true)));
+
+        // The PQ key is lost: the backup starts a recovery, and after the delay anyone completes it.
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
+        hatch.initiateRecovery(
+            address(safe),
+            deadline,
+            _pqSign(backupSecretKey, backup.digest(hatch.recoverDigest(address(safe), deadline)))
+        );
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
+        hatch.executeRecovery(address(safe)); // a module transaction: the guard does not see it
+        assertEq(guard.pqOwnerOf(address(safe)), address(backup));
+        assertFalse(safe.isOwner(address(pqOwner)));
+
+        // The guard now requires the backup's signature, and passes the transactions that carry it.
+        bytes32 txHash = _txHash(safe, bob, 1 ether, "");
+        bytes memory ecdsaOnly = _sigs(txHash, 3, false);
+        _requiresPq(address(backup));
+        _exec(safe, bob, 1 ether, "", ecdsaOnly);
+        OwnerSig[] memory sigs = new OwnerSig[](3);
+        sigs[0] = OwnerSig(signers[0], false, _ecdsa(keys[0], txHash));
+        sigs[1] = OwnerSig(signers[1], false, _ecdsa(keys[1], txHash));
+        sigs[2] = OwnerSig(address(backup), true, _pqSign(backupSecretKey, backup.digest(txHash)));
+        assertTrue(_exec(safe, bob, 1 ether, "", _pack(sigs)));
+        assertEq(bob.balance, 1 ether);
+    }
+
     function test_aSafeWhoseEscapeHatchNamesNoPqOwnerIsNotLockedOut() public {
         // A Safe set up by hand that installs the guard before arming its escape hatch.
         Safe bare = _createSafe(_owners(), 3, address(0), "");
@@ -241,7 +272,7 @@ contract PQGuardTest is SafeTestBase {
     ///      checks made in the vault's name.
     function _treasuryWithHandler(address guard_, address handler) internal returns (Safe) {
         bytes memory setupData = abi.encodeCall(
-            VaultSetup.setup, (pockets, hatch, address(pqOwner), ESCAPE_DELAY, new address[](0), guard_)
+            VaultSetup.setup, (pockets, hatch, address(pqOwner), ESCAPE_DELAY, address(0), new address[](0), guard_)
         );
         bytes memory initializer = abi.encodeCall(
             Safe.setup, (_owners(), 3, address(vaultSetup), setupData, handler, address(0), 0, payable(address(0)))

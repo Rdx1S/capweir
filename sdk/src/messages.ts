@@ -40,3 +40,20 @@ export function initiateDigest({ chainId, module, safe, nonce, deadline }: Modul
     message: { safe, nonce, deadline },
   });
 }
+
+/** Mirrors `EscapeHatchModule.recoverDigest(safe, deadline)` for the Safe's current recovery nonce. The backup
+ *  post-quantum key signs it (through its PQOwner's `digest`) to start replacing a lost PQOwner. */
+export function recoverDigest({ chainId, module, safe, nonce, deadline }: ModuleMessage): Hex {
+  return hashTypedData({
+    domain: { name: 'EscapeHatchModule', version: '1', chainId: BigInt(chainId), verifyingContract: module },
+    types: {
+      Recover: [
+        { name: 'safe', type: 'address' },
+        { name: 'nonce', type: 'uint64' },
+        { name: 'deadline', type: 'uint256' },
+      ],
+    },
+    primaryType: 'Recover',
+    message: { safe, nonce, deadline },
+  });
+}

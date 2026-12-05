@@ -40,8 +40,8 @@ import {
 } from './abi.ts';
 import type { Alert, Notifier } from './alerts.ts';
 import type { KeeperConfig, PocketConfig, SafeConfig, Severity } from './config.ts';
-import { type TokenInfo, duration, sameAddress, short, tokenAmount, utc } from './format.ts';
-import type { FreezeRequest, InitiateRequest, RelayResult } from './relay.ts';
+import { duration, sameAddress, short, tokenAmount, type TokenInfo, until, utc } from './format.ts';
+import type { FreezeRequest, InitiateRequest, RecoverRequest, RelayResult } from './relay.ts';
 import {
   type Condition,
   type KeeperState,
@@ -91,6 +91,11 @@ export interface HatchView {
   readyAt: number;
   nonce: bigint;
   pqOwnerIsOwner: boolean;
+  /** The backup post-quantum key that can replace a lost PQOwner; the zero address when none is named. */
+  backup: Address;
+  /** readyAt of the pending recovery to the backup key; 0 when none is pending. */
+  recoveryReadyAt: number;
+  recoveryNonce: bigint;
 }
 
 export interface SafeView {
@@ -205,11 +210,18 @@ function observePocket(pocket: PocketView): ObservedPocket {
   };
 }
 
+type Facts = Omit<Observed, 'reminded' | 'recoveryReminded'> & { recoveryReadyAt: number; backup: Address };
+
+/** Marks, among a migration's or recovery's reminders, that its lapse has been reported. */
+const LAPSE_REPORTED = -1;
+
 /** What the keeper remembers of a vault, from a state read. */
-function observe(view: SafeView): Omit<Observed, 'reminded'> {
+function observe(view: SafeView): Facts {
   return {
     frozen: view.frozen,
     migrationReadyAt: view.hatch.readyAt,
+    recoveryReadyAt: view.hatch.recoveryReadyAt,
+    backup: view.hatch.backup,
     owners: sorted(view.owners),
     threshold: view.threshold,
     modules: sorted(view.modules),
@@ -259,9 +271,11 @@ class TxQueue {
  * - refills their agents' pockets when a refill would move at least `minRefill` (refill is permissionless, so the
  *   keeper needs gas but no authority);
  * - turns module and Safe events into alerts, and compares each vault's state with what the events said, which
- *   catches what they missed and what no event shows: a pending escape-hatch migration (with reminders), an
- *   unarmed escape hatch, a vault that cannot fund its pockets, a failing refill, the keeper's own gas;
- * - relays freeze and escape-hatch signatures after simulating them, so bad or replayed ones cost nothing.
+ *   catches what they missed and what no event shows: a pending escape-hatch migration or recovery to the backup
+ *   key (with reminders), an unarmed escape hatch, a vault that cannot fund its pockets, a failing refill, the
+ *   keeper's own gas;
+ * - relays freeze, escape-hatch and recovery signatures after simulating them, so bad or replayed ones cost
+ *   nothing.
  *
  * Each vault has its own cursor in the state file. A vault the keeper sees for the first time is read silently up
  * to now and then reported as it stands; after that, events are reported as they come, and a restarted keeper
@@ -606,6 +620,44 @@ export class Keeper {
     });
   }
 
+  /** Submits the backup key's signature that starts a recovery to it, after simulating it. */
+  relayRecover(request: RecoverRequest): Promise<RelayResult> {
+    const key = `recover:${request.safe}:${request.deadline}:${keccak256(request.signature)}`;
+    return this.#once(key, async () => {
+      const safe = this.#watched(request.safe);
+      if (!safe) return { status: 'rejected', reason: 'this keeper does not watch that Safe' };
+      const { client, account } = this.#signer();
+      const module = this.config.escapeHatch;
+      const slot = `recover:${safe.address}`;
+      const readyAt = async () =>
+        (await client.readContract({ address: module, abi: escapeHatchAbi, functionName: 'recoveries', args: [safe.address] }))[1];
+
+      const pending = await this.#stillPending(slot);
+      if (pending) return { status: 'pending', tx: pending };
+      const ready = await readyAt();
+      if (ready !== 0n) return { status: 'already-pending', readyAt: Number(ready) };
+      let simulated;
+      try {
+        simulated = await client.simulateContract({
+          account,
+          address: module,
+          abi: escapeHatchAbi,
+          functionName: 'initiateRecovery',
+          args: [safe.address, request.deadline, request.signature],
+        });
+      } catch (err) {
+        const reason = revertReason(err);
+        if (reason !== undefined) return { status: 'rejected', reason };
+        throw err;
+      }
+      return this.#queue.run(async (): Promise<RelayResult> => {
+        const now = await readyAt();
+        if (now !== 0n) return { status: 'already-pending', readyAt: Number(now) };
+        return this.#relay(simulated.request, slot, `recovery start of ${safe.label}`);
+      }, true);
+    });
+  }
+
   #once(key: string, run: () => Promise<RelayResult>): Promise<RelayResult> {
     const inFlight = this.#relaying.get(key);
     if (inFlight) return inFlight;
@@ -781,7 +833,7 @@ export class Keeper {
     const safe = config.address;
     const slot = async (position: Hex) =>
       getAddress(sliceHex((await client.getStorageAt({ address: safe, slot: position, blockNumber })) ?? pad('0x0'), 12));
-    const [owners, threshold, modules, guard, moduleGuard, fallbackHandler, frozen, freezeNonce, pocketsOn, hatchOn, hatch] =
+    const [owners, threshold, modules, guard, moduleGuard, fallbackHandler, frozen, freezeNonce, pocketsOn, hatchOn, hatch, recovery] =
       await Promise.all([
         client.readContract({ address: safe, abi: safeAbi, functionName: 'getOwners', blockNumber }),
         client.readContract({ address: safe, abi: safeAbi, functionName: 'getThreshold', blockNumber }),
@@ -800,6 +852,7 @@ export class Keeper {
         client.readContract({ address: safe, abi: safeAbi, functionName: 'isModuleEnabled', args: [pocketModule], blockNumber }),
         client.readContract({ address: safe, abi: safeAbi, functionName: 'isModuleEnabled', args: [escapeHatch], blockNumber }),
         client.readContract({ address: escapeHatch, abi: escapeHatchAbi, functionName: 'configs', args: [safe], blockNumber }),
+        client.readContract({ address: escapeHatch, abi: escapeHatchAbi, functionName: 'recoveries', args: [safe], blockNumber }),
       ]);
     const pockets = await Promise.all(this.#pockets(config).map((p) => this.#readPocket(safe, p, blockNumber)));
     const tokens = [...new Set(pockets.filter((p) => p.agent !== zeroAddress).map((p) => p.token))];
@@ -807,6 +860,7 @@ export class Keeper {
       tokens.map((token) => this.#contractCall(() => this.#balanceOf(token, safe, blockNumber))),
     );
     const [pqOwner, delay, readyAt, nonce] = hatch;
+    const [backup, recoveryReadyAt, recoveryNonce] = recovery;
     return {
       config,
       owners: [...owners],
@@ -825,6 +879,9 @@ export class Keeper {
         readyAt: Number(readyAt),
         nonce,
         pqOwnerIsOwner: pqOwner !== zeroAddress && owners.some((o) => sameAddress(o, pqOwner)),
+        backup,
+        recoveryReadyAt: Number(recoveryReadyAt),
+        recoveryNonce,
       },
       pockets,
       vault: new Map(tokens.map((token, i) => [token, balances[i]])),
@@ -1065,7 +1122,10 @@ export class Keeper {
       case 'Configured': {
         const { pqOwner, delay } = log.args;
         if (observed) Object.assign(observed, { migrationReadyAt: 0, reminded: [] });
-        alert = { severity: 'warn', message: `${S}: escape hatch configured: PQOwner ${short(pqOwner)}, delay ${duration(delay)}.` };
+        alert = {
+          severity: 'warn',
+          message: `${S}: escape hatch configured: PQOwner ${short(pqOwner)}, delay ${duration(delay)}. Escape-hatch and recovery starts signed before no longer work.`,
+        };
         break;
       }
       case 'Initiated': {
@@ -1073,7 +1133,7 @@ export class Keeper {
         if (observed) Object.assign(observed, { migrationReadyAt: readyAt, reminded: this.#passedReminders(readyAt, now) });
         alert = {
           severity: 'critical',
-          message: `${S}: ESCAPE HATCH STARTED. From ${utc(readyAt)} (in ${duration(readyAt - now)}) anyone can remove every owner except the PQOwner. If you did not start it, cancel it with both keys and rotate the post-quantum key.`,
+          message: `${S}: ESCAPE HATCH STARTED. From ${utc(readyAt)} (${until(readyAt, now)}) anyone can remove every owner except the PQOwner. If you did not start it, cancel it with both keys and rotate the post-quantum key.`,
         };
         break;
       }
@@ -1087,6 +1147,38 @@ export class Keeper {
         alert = {
           severity: 'critical',
           message: `${S}: escape hatch executed: PQOwner ${short(log.args.pqOwner)} is now the only owner, with threshold 1.`,
+        };
+        break;
+      }
+      case 'BackupSet': {
+        const { backup } = log.args;
+        if (observed) observed.backup = backup;
+        alert =
+          backup === zeroAddress
+            ? { severity: 'warn', message: `${S}: the backup post-quantum key was removed: losing the PQOwner's key would now lock the vault.` }
+            : {
+                severity: 'warn',
+                message: `${S}: backup post-quantum key set to ${short(backup)}: after the escape hatch's delay it can replace a lost PQOwner. Keep it offline. Recovery starts signed before no longer work.`,
+              };
+        break;
+      }
+      case 'RecoveryInitiated': {
+        const readyAt = Number(log.args.readyAt);
+        if (observed) Object.assign(observed, { recoveryReadyAt: readyAt, recoveryReminded: this.#passedReminders(readyAt, now) });
+        alert = { severity: 'critical', message: this.#recoveryMessage(S, log.args.backup, readyAt, now, 'RECOVERY STARTED') };
+        break;
+      }
+      case 'RecoveryCancelled': {
+        if (observed) Object.assign(observed, { recoveryReadyAt: 0, recoveryReminded: [] });
+        alert = { severity: 'warn', message: `${S}: the recovery to the backup key was cancelled.` };
+        break;
+      }
+      case 'RecoveryExecuted': {
+        const { lostPqOwner, pqOwner } = log.args;
+        if (observed) Object.assign(observed, { recoveryReadyAt: 0, recoveryReminded: [], backup: zeroAddress });
+        alert = {
+          severity: 'critical',
+          message: `${S}: recovery executed: the backup key ${short(pqOwner)} replaced the PQOwner ${short(lostPqOwner)}. Name a new backup, and revoke the old key's guardian role if it had one.`,
         };
         break;
       }
@@ -1216,7 +1308,11 @@ export class Keeper {
       const state = this.#safeState(safe.address);
       const facts = observe(view);
       if (state.observed === undefined) {
-        state.observed = { ...facts, reminded: this.#passedReminders(facts.migrationReadyAt, snapshot.time) };
+        state.observed = {
+          ...facts,
+          reminded: this.#passedReminders(facts.migrationReadyAt, snapshot.time, view.hatch.delay),
+          recoveryReminded: this.#passedReminders(facts.recoveryReadyAt, snapshot.time, view.hatch.delay),
+        };
         await this.#firstLook(view, where);
       } else {
         this.#compare(view, state.observed, facts, where);
@@ -1250,7 +1346,18 @@ export class Keeper {
     const S = safe.label;
     const emit = (severity: Severity, kind: string, message: string) => this.#emit({ ...where, severity, kind, message });
     if (view.frozen) emit('warn', 'safe-frozen', `${S}: every pocket is frozen; unfreezing needs a Safe transaction.`);
-    if (view.hatch.readyAt !== 0) emit('critical', 'migration-pending', this.#pendingMessage(S, view.hatch.readyAt, where.at));
+    const { readyAt, recoveryReadyAt, delay } = view.hatch;
+    if (readyAt !== 0) {
+      if (where.at > readyAt + delay) emit('info', 'migration-lapsed', this.#lapsedMessage(S, 'escape-hatch migration', readyAt + delay));
+      else emit('critical', 'migration-pending', this.#pendingMessage(S, readyAt, where.at));
+    }
+    if (recoveryReadyAt !== 0) {
+      if (where.at > recoveryReadyAt + delay) {
+        emit('info', 'recovery-lapsed', this.#lapsedMessage(S, 'recovery to the backup key', recoveryReadyAt + delay));
+      } else {
+        emit('critical', 'recovery-pending', this.#recoveryMessage(S, view.hatch.backup, recoveryReadyAt, where.at));
+      }
+    }
     for (const pocket of view.pockets) {
       if (pocket.agent !== zeroAddress && pocket.frozen) emit('warn', 'pocket-frozen', `${S}: pocket ${pocket.label} is frozen.`);
     }
@@ -1286,29 +1393,57 @@ export class Keeper {
       this.#hatchProblem(view) === undefined ? `escape hatch armed (delay ${duration(view.hatch.delay)})` : 'escape hatch NOT armed';
     const extras = others.length > 0 ? `; other modules: ${others.map(short).join(', ')}` : '';
     const guard = this.#pqGuard(view.guard) ? ', PQGuard on' : '';
+    const backup = view.hatch.backup === zeroAddress ? 'no backup key' : `backup key ${short(view.hatch.backup)}`;
     emit(
       'info',
       'watching',
-      `Watching ${S} (${short(safe.address)}): ${view.threshold} of ${view.owners.length} owners${guard}, ${hatch}, ${view.frozen ? 'pockets FROZEN' : 'not frozen'}; pockets: ${pockets.join(', ') || 'none'}${extras}.`,
+      `Watching ${S} (${short(safe.address)}): ${view.threshold} of ${view.owners.length} owners${guard}, ${hatch}, ${backup}, ${view.frozen ? 'pockets FROZEN' : 'not frozen'}; pockets: ${pockets.join(', ') || 'none'}${extras}.`,
     );
   }
 
   /** Reports what changed without an event the keeper saw: a reorganization, or a gap in a provider's logs. */
-  #compare(view: SafeView, before: Observed, now: Omit<Observed, 'reminded'>, where: Where): void {
+  #compare(view: SafeView, before: Observed, now: Facts, where: Where): void {
     const S = view.config.label;
     const emit = (severity: Severity, kind: string, message: string) => this.#emit({ ...where, severity, kind, message });
     if (now.frozen !== before.frozen) {
       if (now.frozen) emit('warn', 'safe-frozen', `${S}: every pocket is frozen; unfreezing needs a Safe transaction.`);
       else emit('info', 'safe-unfrozen', `${S}: the pockets are no longer frozen.`);
     }
+    const delay = view.hatch.delay;
     if (now.migrationReadyAt !== before.migrationReadyAt) {
       if (now.migrationReadyAt !== 0) {
-        emit('critical', 'migration-pending', this.#pendingMessage(S, now.migrationReadyAt, where.at));
-        before.reminded = this.#passedReminders(now.migrationReadyAt, where.at);
+        if (where.at > now.migrationReadyAt + delay) {
+          emit('info', 'migration-lapsed', this.#lapsedMessage(S, 'escape-hatch migration', now.migrationReadyAt + delay));
+        } else {
+          emit('critical', 'migration-pending', this.#pendingMessage(S, now.migrationReadyAt, where.at));
+        }
+        before.reminded = this.#passedReminders(now.migrationReadyAt, where.at, delay);
       } else {
         emit('info', 'migration-cleared', `${S}: no escape-hatch migration is pending any more.`);
         before.reminded = [];
       }
+    }
+    if (now.recoveryReadyAt !== (before.recoveryReadyAt ?? 0)) {
+      if (now.recoveryReadyAt !== 0) {
+        if (where.at > now.recoveryReadyAt + delay) {
+          emit('info', 'recovery-lapsed', this.#lapsedMessage(S, 'recovery to the backup key', now.recoveryReadyAt + delay));
+        } else {
+          emit('critical', 'recovery-pending', this.#recoveryMessage(S, now.backup, now.recoveryReadyAt, where.at));
+        }
+        before.recoveryReminded = this.#passedReminders(now.recoveryReadyAt, where.at, delay);
+      } else {
+        emit('info', 'recovery-cleared', `${S}: no recovery to the backup key is pending any more.`);
+        before.recoveryReminded = [];
+      }
+    }
+    if (before.backup !== undefined && now.backup !== before.backup) {
+      emit(
+        'warn',
+        'backup-changed',
+        now.backup === zeroAddress
+          ? `${S}: the vault no longer names a backup post-quantum key.`
+          : `${S}: the backup post-quantum key is now ${short(now.backup)}.`,
+      );
     }
     const added = now.owners.filter((o) => !before.owners.includes(o));
     const gone = before.owners.filter((o) => !now.owners.includes(o));
@@ -1360,27 +1495,65 @@ export class Keeper {
     }
   }
 
+  #recoveryMessage(S: string, backup: Address, readyAt: number, now: number, lead = 'a recovery to the backup key is pending'): string {
+    return `${S}: ${lead}. From ${utc(readyAt)} (${until(readyAt, now)}) anyone can make the backup key ${short(backup)} the PQOwner in place of the current one. If you did not start it, cancel it with both keys (cancelRecovery) and name a new backup.`;
+  }
+
+  #lapsedMessage(S: string, what: string, lapsedAt: number): string {
+    return `${S}: the ${what} was not executed by ${utc(lapsedAt)} and has lapsed: nobody can execute it any more; it can be started again.`;
+  }
+
   #pendingMessage(S: string, readyAt: number, now: number): string {
-    return `${S}: an escape-hatch migration is pending. From ${utc(readyAt)} (in ${duration(readyAt - now)}) anyone can remove every owner except the PQOwner. If you did not start it, cancel it with both keys and rotate the post-quantum key.`;
+    return `${S}: an escape-hatch migration is pending. From ${utc(readyAt)} (${until(readyAt, now)}) anyone can remove every owner except the PQOwner. If you did not start it, cancel it with both keys and rotate the post-quantum key.`;
   }
 
   #remind(view: SafeView, observed: Observed, where: Where): void {
-    const readyAt = observed.migrationReadyAt;
-    if (readyAt === 0) return;
-    const due = this.#offsets.filter((offset) => where.at >= readyAt - offset && !observed.reminded.includes(offset));
-    if (due.length === 0) return;
-    const left = readyAt - where.at;
     const S = view.config.label;
-    this.#emit({
-      ...where,
-      severity: 'critical',
-      kind: 'migration-reminder',
-      message:
-        left > 0
-          ? `${S}: ${duration(left)} left before anyone can execute the pending escape-hatch migration (${utc(readyAt)}). Cancel it with both keys if you did not start it.`
-          : `${S}: the escape-hatch migration can now be executed by anyone: every owner except the PQOwner will be removed.`,
-    });
-    observed.reminded.push(...due);
+    const delay = view.hatch.delay;
+    const remind = (
+      readyAt: number,
+      reminded: number[],
+      kind: string,
+      what: string,
+      left: (seconds: number) => string,
+      now: string,
+    ) => {
+      if (readyAt === 0) return;
+      if (where.at > readyAt + delay) {
+        // Not executed in time: it can no longer run. Reported once, instead of the reminders it missed.
+        if (!reminded.includes(LAPSE_REPORTED)) {
+          this.#emit({ ...where, severity: 'info', kind: kind.replace('reminder', 'lapsed'), message: this.#lapsedMessage(S, what, readyAt + delay) });
+          reminded.push(...this.#offsets.filter((o) => !reminded.includes(o)), LAPSE_REPORTED);
+        }
+        return;
+      }
+      const due = this.#offsets.filter((offset) => where.at >= readyAt - offset && !reminded.includes(offset));
+      if (due.length === 0) return;
+      const seconds = readyAt - where.at;
+      this.#emit({ ...where, severity: 'critical', kind, message: seconds > 0 ? left(seconds) : now });
+      reminded.push(...due);
+    };
+
+    const migration = observed.migrationReadyAt;
+    remind(
+      migration,
+      observed.reminded,
+      'migration-reminder',
+      'escape-hatch migration',
+      (seconds) =>
+        `${S}: ${duration(seconds)} left before anyone can execute the pending escape-hatch migration (${utc(migration)}). Cancel it with both keys if you did not start it.`,
+      `${S}: the escape-hatch migration can now be executed by anyone, until ${utc(migration + delay)}: every owner except the PQOwner will be removed.`,
+    );
+    const recovery = observed.recoveryReadyAt ?? 0;
+    remind(
+      recovery,
+      (observed.recoveryReminded ??= []),
+      'recovery-reminder',
+      'recovery to the backup key',
+      (seconds) =>
+        `${S}: ${duration(seconds)} left before anyone can execute the pending recovery to the backup key (${utc(recovery)}). Cancel it with both keys if you did not start it.`,
+      `${S}: the recovery can now be executed by anyone, until ${utc(recovery + delay)}, unless a migration is pending: the backup key will replace the PQOwner.`,
+    );
   }
 
   async #conditions(view: SafeView): Promise<void> {
@@ -1638,9 +1811,14 @@ export class Keeper {
     return true;
   }
 
-  /** Reminder offsets that a migration ready at `readyAt` has already passed at `now`. */
-  #passedReminders(readyAt: number, now: number): number[] {
-    return readyAt === 0 ? [] : this.#offsets.filter((offset) => now >= readyAt - offset);
+  /**
+   * Reminder offsets that a migration or recovery ready at `readyAt` has already passed at `now`; with its `delay`,
+   * LAPSE_REPORTED too once it has lapsed.
+   */
+  #passedReminders(readyAt: number, now: number, delay?: number): number[] {
+    if (readyAt === 0) return [];
+    const passed = this.#offsets.filter((offset) => now >= readyAt - offset);
+    return delay !== undefined && now > readyAt + delay ? [...passed, LAPSE_REPORTED] : passed;
   }
 
   #watched(address: Address): SafeConfig | undefined {

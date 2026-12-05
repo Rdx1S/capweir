@@ -6,13 +6,14 @@ chain:
 - **Refills.** It tops agents' pockets up as soon as a refill is worth a transaction, and wakes up right after a
   window ends. That is what makes short windows practical: with an hourly cap of 1/24 of a daily budget, a
   compromised agent can take at most 1/12 of a day's budget in one burst, instead of two days' worth.
-- **Alerts.** It reports freezes, escape-hatch starts, budget changes, owner, module and guard changes, and
-  problems that no event shows: a pending migration (with reminders until its delay ends), an escape hatch that can
+- **Alerts.** It reports freezes, escape-hatch and recovery starts, budget changes, owner, module and guard
+  changes, and problems that no event shows: a pending migration or recovery to the backup key (with reminders
+  until its delay ends), an escape hatch that can
   no longer run, ECDSA owners who can meet the threshold without the post-quantum key, a vault that cannot fund its
   pockets, a failing refill, its own gas running low. Each pass also
   compares the vault's state (owners, threshold, modules, guards, fallback handler, pockets, brakes) with what the
   events said, so a change whose event was lost to a reorganization or a provider's gap is still reported.
-- **Relaying.** It submits freeze and escape-hatch signatures for keys that cannot send transactions, such as the
+- **Relaying.** It submits freeze, escape-hatch and recovery signatures for keys that cannot send transactions, such as the
   post-quantum key, after simulating them: an invalid, expired or repeated signature costs it nothing.
 
 It holds no authority over the vaults. `refill` is permissionless and its amount is fixed on chain, and relayed
@@ -59,7 +60,7 @@ node that lags behind blocks already processed, the pass waits instead of compar
 | `logChunk` | `2000` | Blocks per `eth_getLogs` request; halved automatically when a provider refuses the range. |
 | `minKeeperBalance` | `"0.001"` | Warn when the keeper's own ETH falls below this. |
 | `alerts.webhooks` | none | `{ url, format, minSeverity, chatId }`: `format` is `json`, `slack`, `discord` or `telegram` (with `chatId`), `minSeverity` defaults to `warn`. |
-| `alerts.reminders` | `["12h","6h","3h","1h","15m"]` | When to remind about a pending escape-hatch migration. |
+| `alerts.reminders` | `["12h","6h","3h","1h","15m"]` | When to remind about a pending escape-hatch migration or recovery. |
 | `http` | off | `{ listen, requestsPerMinute, trustProxy }`: default `127.0.0.1:8402`, 30 relay requests a minute per client (per /64 for IPv6); `trustProxy` takes the client from `X-Forwarded-For`. |
 | `nativeSymbol` | `"ETH"` | The native coin's symbol, for pockets that hold it. |
 | `stateFile`, `explorer` | `keeper-state.json`, none | Where the keeper keeps its place; a block explorer for links in alerts. |
@@ -71,9 +72,9 @@ warnings and critical alerts and keeps routine refills on the console.
 
 | Severity | Alerts |
 |---|---|
-| critical | escape hatch started (`Initiated`), a migration found pending, reminders before it can run, `Executed`; owners added or removed, threshold changed, an unknown module enabled, a transaction or module guard or the fallback handler changed (the handler answers signature checks made in the vault's name); the escape hatch cannot run (module disabled, not configured, PQOwner no longer an owner); a vault that cannot be read; the keeper failing three passes in a row |
-| warn | owners besides the PQOwner who can meet the threshold on their own while PQGuard is not installed, or while a fallback handler or another module acts around it (`ecdsa-quorum`: a quantum attacker who derives their keys controls the vault), PQGuard installed; on a first look, a fallback handler (it signs for the vault with any threshold of owners); freezes and unfreezes of the vault or a pocket, a freeze nonce bumped without a freeze (pre-signed brakes stop working), pockets created or changed, guardians added or removed, escape hatch reconfigured or cancelled, Capweir modules enabled or disabled; on a first look, other modules or guards; a vault holding less than one window of its pockets' caps, a failing refill, a pocket whose token cannot be read, PocketModule disabled, a configured pocket missing on chain, the keeper's gas running low |
-| info | refills, pocket removals, problems that cleared, the first look's summary |
+| critical | escape hatch started (`Initiated`), a migration found pending, reminders before it can run, `Executed`; a recovery to the backup key started (`RecoveryInitiated`), found pending, reminders before it can run, `RecoveryExecuted`; owners added or removed, threshold changed, an unknown module enabled, a transaction or module guard or the fallback handler changed (the handler answers signature checks made in the vault's name); the escape hatch cannot run (module disabled, not configured, PQOwner no longer an owner); a vault that cannot be read; the keeper failing three passes in a row |
+| warn | owners besides the PQOwner who can meet the threshold on their own while PQGuard is not installed, or while a fallback handler or another module acts around it (`ecdsa-quorum`: a quantum attacker who derives their keys controls the vault), PQGuard installed; on a first look, a fallback handler (it signs for the vault with any threshold of owners); freezes and unfreezes of the vault or a pocket, a freeze nonce bumped without a freeze (pre-signed brakes stop working), pockets created or changed, guardians added or removed, escape hatch reconfigured or cancelled, a backup key named, changed or removed, a recovery cancelled, Capweir modules enabled or disabled; on a first look, other modules or guards; a vault holding less than one window of its pockets' caps, a failing refill, a pocket whose token cannot be read, PocketModule disabled, a configured pocket missing on chain, the keeper's gas running low |
+| info | refills, pocket removals, problems that cleared, a migration or recovery that lapsed unexecuted, the first look's summary |
 
 Problems are reported once when they start and once when they clear, never on every pass, and a problem about a
 pocket or token the keeper no longer watches is cleared. A repeated freeze, which anyone holding a guardian's
@@ -106,7 +107,9 @@ node src/cli.ts relay-freeze --safe 0x… --guardian <PQOwner> --deadline 179876
 ```
 
 `relay-initiate` and `/relay/initiate` take `{safe, deadline, signature}` for the escape hatch, signed over
-`initiateDigest`. Answers: `sent` with the transaction, `already-frozen` or `already-pending` (nothing sent),
+`initiateDigest`. `relay-recover` and `/relay/recover` take the same fields for a recovery, signed by the backup key
+on its offline machine as above, with `recoverDigest({ chainId, module: escapeHatch, safe, nonce, deadline })` (the
+recovery nonce is in `npm run status`) and the backup's own PQOwner address in `signForPQOwner`. Answers: `sent` with the transaction, `already-frozen` or `already-pending` (nothing sent),
 `rejected` with the revert reason from the simulation (nothing sent), or `pending` (HTTP 202) when the transaction
 is not mined even at raised fees; asking again reports on that transaction instead of sending another. Requests are
 simulated before they join the transaction queue, so bad ones never delay a good one, and identical requests in
@@ -148,8 +151,8 @@ npm test   # needs anvil and `forge build` in contracts/
 ```
 
 The chain tests run the keeper against the real contracts on anvil: Safe v1.4.1, both modules, and a PQOwner whose
-SLH-DSA signatures come from the SDK. They cover refills and their thresholds, relayed freezes and escape-hatch
-starts (including corrupted and replayed signatures), reminders, restarts and interrupted first scans, vaults added
+SLH-DSA signatures come from the SDK. They cover refills and their thresholds, relayed freezes, escape-hatch
+starts and recoveries to the backup key (including corrupted, replayed and wrong-key signatures), reminders, restarts and interrupted first scans, vaults added
 later, repeated freezes, a lagging RPC and a reorganization, vault shortfalls, a token that reverts, owner, module
 and fallback-handler changes, ECDSA owners who can meet the threshold alone and PQGuard's installation and removal, a transaction that is not mined (re-sent at higher fees), webhook ordering and rate
 limits, and the HTTP endpoint. The ABIs in `src/abi.ts` are checked against the compiled contracts.

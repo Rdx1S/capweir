@@ -52,6 +52,21 @@ contract EscapeHatchModuleTest is HybridVaultBase {
         hatch.execute(address(safe));
     }
 
+    function test_aMigrationNotExecutedInTimeLapses() public {
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
+        hatch.initiate(address(safe), deadline, _initiateSig(deadline));
+        (,, uint64 readyAt,) = hatch.configs(address(safe));
+        // Ready for one more delay after readyAt, then lapsed: it can no longer run by surprise, and can be started anew.
+        vm.warp(uint256(readyAt) + ESCAPE_DELAY + 1);
+        vm.expectRevert(EscapeHatchModule.Lapsed.selector);
+        hatch.execute(address(safe));
+        deadline = vm.getBlockTimestamp() + 1 hours;
+        hatch.initiate(address(safe), deadline, _initiateSig(deadline));
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
+        hatch.execute(address(safe));
+        assertEq(safe.getOwners().length, 1);
+    }
+
     function test_cancelNeedsBothKeys() public {
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _initiateSig(deadline);

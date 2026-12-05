@@ -59,8 +59,10 @@ export async function ensureDeployment(keys: DemoKeys): Promise<{ deployment: De
   const setupData = encodeFunctionData({
     abi: abis.vaultSetup,
     functionName: 'setup',
-    // No PQGuard: with a single ECDSA owner and threshold 2 every Safe transaction already needs the PQ key.
-    args: [pocketModule, escapeHatch, pqOwner, ESCAPE_DELAY, [owner, pqOwner], zeroAddress],
+    // No backup post-quantum key: a real vault names one (a second PQOwner whose key stays offline), or losing the
+    // PQ key locks it. No PQGuard: with a single ECDSA owner and threshold 2 every Safe transaction already needs
+    // the PQ key.
+    args: [pocketModule, escapeHatch, pqOwner, ESCAPE_DELAY, zeroAddress, [owner, pqOwner], zeroAddress],
   });
   const initializer = encodeFunctionData({
     abi: abis.safe,

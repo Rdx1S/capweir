@@ -15,13 +15,16 @@ export interface InitiateRequest {
   signature: Hex;
 }
 
+/** The backup key's signature over Recover(safe, nonce, deadline), for EscapeHatchModule.initiateRecovery. */
+export type RecoverRequest = InitiateRequest;
+
 export type RelayResult =
   | { status: 'sent'; tx: Hex; gasUsed: bigint }
   /** Sent but not mined yet, even at raised fees; asking again reports on the same transaction. */
   | { status: 'pending'; tx: Hex }
   /** Nothing sent: the vault is already frozen, and a replayed freeze would only cost gas. */
   | { status: 'already-frozen' }
-  /** Nothing sent: a migration is already pending. */
+  /** Nothing sent: a migration (or, for a recovery, a recovery) is already pending. */
   | { status: 'already-pending'; readyAt: number }
   /** Nothing sent: the simulation reverted (bad signature, expired deadline, unknown guardian...). */
   | { status: 'rejected'; reason: string };
@@ -79,3 +82,6 @@ export function parseInitiateRequest(value: unknown): InitiateRequest {
     signature: signatureField(raw, 'signature'),
   };
 }
+
+/** Same fields as an escape-hatch start: the Safe, the deadline and the backup key's signature. */
+export const parseRecoverRequest: (value: unknown) => RecoverRequest = parseInitiateRequest;

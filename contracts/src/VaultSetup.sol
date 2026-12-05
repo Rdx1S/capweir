@@ -13,8 +13,9 @@ interface ISafeModuleAdmin {
 /// @title VaultSetup
 /// @notice Configures a hybrid vault inside the Safe's creation transaction. Pass it as `to` and the encoded
 ///         `setup(...)` call as `data` to `Safe.setup`; the Safe delegatecalls it after its owners are set, so the
-///         vault is born with its modules enabled, the escape hatch armed and the guardians registered, and, when
-///         it has several ECDSA owners, with a PQGuard that keeps the post-quantum signature mandatory.
+///         vault is born with its modules enabled, the escape hatch armed, the backup post-quantum key named (when
+///         there is one) and the guardians registered, and, when it has several ECDSA owners, with a PQGuard that
+///         keeps the post-quantum signature mandatory.
 /// @dev Runs only through delegatecall: `address(this)` is then the Safe, and the self-calls below pass the Safe's
 ///      `authorized` check because msg.sender is the Safe itself.
 contract VaultSetup {
@@ -41,6 +42,7 @@ contract VaultSetup {
         EscapeHatchModule escapeHatch,
         address pqOwner,
         uint32 escapeDelay,
+        address backup,
         address[] calldata guardians,
         address guard
     ) external {
@@ -48,6 +50,7 @@ contract VaultSetup {
         ISafeModuleAdmin(address(this)).enableModule(address(pocketModule));
         ISafeModuleAdmin(address(this)).enableModule(address(escapeHatch));
         escapeHatch.configure(pqOwner, escapeDelay);
+        if (backup != address(0)) escapeHatch.setBackup(backup);
         for (uint256 i; i < guardians.length; ++i) {
             pocketModule.setGuardian(guardians[i], true);
         }

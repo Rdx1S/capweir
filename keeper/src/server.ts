@@ -3,7 +3,7 @@ import { type AddressInfo, isIPv6 } from 'node:net';
 import { errorMessage } from './abi.ts';
 import type { HttpConfig } from './config.ts';
 import type { Keeper } from './keeper.ts';
-import { InputError, parseFreezeRequest, parseInitiateRequest } from './relay.ts';
+import { InputError, parseFreezeRequest, parseInitiateRequest, parseRecoverRequest } from './relay.ts';
 
 /** Room for a 16 KiB signature in hex plus the other fields. */
 const MAX_BODY_BYTES = 64 * 1024;
@@ -54,7 +54,8 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 
 /**
  * GET /health answers 200 while the keeper's ticks complete and 503 otherwise, for an external uptime monitor:
- * the watcher needs a watcher. POST /relay/freeze and /relay/initiate submit signed brakes and escape-hatch starts.
+ * the watcher needs a watcher. POST /relay/freeze, /relay/initiate and /relay/recover submit signed brakes,
+ * escape-hatch starts and recovery starts.
  * The signatures authorize themselves; the endpoint only spends the keeper's gas, so it relays for watched Safes
  * only, simulates before queueing, skips repeats, and limits each client (X-Forwarded-For with `trustProxy`).
  */
@@ -92,7 +93,8 @@ export async function startHttpServer(
       const health = keeper.health();
       return send(res, health.ok ? 200 : 503, health);
     }
-    const kind = path === '/relay/freeze' ? 'freeze' : path === '/relay/initiate' ? 'initiate' : undefined;
+    const kinds = { '/relay/freeze': 'freeze', '/relay/initiate': 'initiate', '/relay/recover': 'recover' } as const;
+    const kind = Object.hasOwn(kinds, path) ? kinds[path as keyof typeof kinds] : undefined;
     if (kind === undefined) return send(res, 404, { error: 'not found' });
     if (req.method !== 'POST') return send(res, 405, { error: 'use POST' });
     if (keeper.address === undefined) return send(res, 503, { error: 'this keeper has no key and only watches' });
@@ -120,7 +122,9 @@ export async function startHttpServer(
       const result =
         kind === 'freeze'
           ? await keeper.relayFreeze(parseFreezeRequest(body))
-          : await keeper.relayInitiate(parseInitiateRequest(body));
+          : kind === 'initiate'
+            ? await keeper.relayInitiate(parseInitiateRequest(body))
+            : await keeper.relayRecover(parseRecoverRequest(body));
       send(res, result.status === 'rejected' ? 422 : result.status === 'pending' ? 202 : 200, result);
     } catch (err) {
       if (err instanceof InputError) return send(res, 400, { error: err.message });

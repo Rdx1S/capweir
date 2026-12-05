@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type Hex, concatHex, hexToBigInt, keccak256, numberToHex, size, slice, toBytes } from 'viem';
-import { PQ_SIGNATURE_BYTES, generatePQKeyPair, packSafeSignatures, pqOwnerDigest, signPQ, verifyPQ } from '../src/index.ts';
+import {
+  PQ_SIGNATURE_BYTES,
+  generatePQKeyPair,
+  initiateDigest,
+  packSafeSignatures,
+  pqOwnerDigest,
+  recoverDigest,
+  signPQ,
+  verifyPQ,
+} from '../src/index.ts';
 
 const seed = slice(concatHex([keccak256(toBytes('sdk-test-a')), keccak256(toBytes('sdk-test-b'))]), 0, 48);
 const keys = generatePQKeyPair(seed);
@@ -30,6 +39,20 @@ test('PQOwner digests are bound to chain and owner contract', () => {
   const d1 = pqOwnerDigest({ chainId: 1, pqOwner: owner, hash: message });
   assert.notEqual(d1, pqOwnerDigest({ chainId: 8453, pqOwner: owner, hash: message }));
   assert.notEqual(d1, pqOwnerDigest({ chainId: 1, pqOwner: '0x2222222222222222222222222222222222222222', hash: message }));
+});
+
+test('a recovery start and an escape-hatch start never share a digest', () => {
+  // The backup key signs Recover(...), the PQ key Initiate(...): the same fields must not give the same message,
+  // or one key's signature could be replayed as the other kind (Foundry checks both against the contract).
+  const message = {
+    chainId: 8453,
+    module: '0x3333333333333333333333333333333333333333' as const,
+    safe: '0x4444444444444444444444444444444444444444' as const,
+    nonce: 0n,
+    deadline: 1_800_000_000n,
+  };
+  assert.notEqual(recoverDigest(message), initiateDigest(message));
+  assert.notEqual(recoverDigest(message), recoverDigest({ ...message, nonce: 1n }));
 });
 
 test('Safe signatures are sorted by owner with contract data appended', () => {

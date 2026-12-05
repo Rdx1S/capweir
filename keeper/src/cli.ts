@@ -7,7 +7,7 @@ import { ConsoleNotifier, Notifiers, WebhookNotifier } from './alerts.ts';
 import { ConfigError, type KeeperConfig, loadConfig } from './config.ts';
 import { short } from './format.ts';
 import { Keeper } from './keeper.ts';
-import { InputError, type RelayResult, parseFreezeRequest, parseInitiateRequest } from './relay.ts';
+import { InputError, type RelayResult, parseFreezeRequest, parseInitiateRequest, parseRecoverRequest } from './relay.ts';
 import { startHttpServer } from './server.ts';
 import { lockState } from './state.ts';
 import { statusReport } from './status.ts';
@@ -22,6 +22,7 @@ Commands:
   status           print each vault: owners, brakes, escape hatch, vault balances and pockets
   relay-freeze     --safe <address> --guardian <address> --deadline <unix seconds> --signature <hex | @file>
   relay-initiate   --safe <address> --deadline <unix seconds> --signature <hex | @file>
+  relay-recover    --safe <address> --deadline <unix seconds> --signature <hex | @file> (the backup key's)
 
 Options:
   --config <file>  the keeper's config (default: keeper.json)
@@ -87,7 +88,7 @@ async function main(): Promise<number> {
     console.log(USAGE);
     return command === undefined && !values.help ? 1 : 0;
   }
-  if (!['run', 'once', 'status', 'relay-freeze', 'relay-initiate'].includes(command)) {
+  if (!['run', 'once', 'status', 'relay-freeze', 'relay-initiate', 'relay-recover'].includes(command)) {
     throw new ConfigError(`unknown command "${command}" (see --help)`);
   }
 
@@ -119,12 +120,15 @@ async function main(): Promise<number> {
         return 0;
       }
       case 'relay-freeze':
-      case 'relay-initiate': {
+      case 'relay-initiate':
+      case 'relay-recover': {
         const fields = { safe: values.safe, deadline: values.deadline, signature: signatureArg(values.signature) };
         const result =
           command === 'relay-freeze'
             ? await keeper.relayFreeze(parseFreezeRequest({ ...fields, guardian: values.guardian }))
-            : await keeper.relayInitiate(parseInitiateRequest(fields));
+            : command === 'relay-initiate'
+              ? await keeper.relayInitiate(parseInitiateRequest(fields))
+              : await keeper.relayRecover(parseRecoverRequest(fields));
         console.log(describe(result));
         return result.status === 'rejected' ? 2 : 0;
       }
@@ -136,7 +140,7 @@ async function main(): Promise<number> {
             : `Watching ${watching} on chain ${config.chainId}; refills and relays are paid by ${short(keeper.address)}.`,
         );
         const server = config.http ? await startHttpServer(keeper, config.http) : undefined;
-        if (server) console.error(`Health at ${server.url}/health${keeper.address ? `, relay at ${server.url}/relay/{freeze,initiate}` : ''}.`);
+        if (server) console.error(`Health at ${server.url}/health${keeper.address ? `, relay at ${server.url}/relay/{freeze,initiate,recover}` : ''}.`);
         const controller = new AbortController();
         for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => controller.abort());
         await keeper.run(controller.signal);

@@ -232,6 +232,7 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     assert.match(status, /MIGRATION LAPSED at /);
     assert.match(status, /RECOVERY LAPSED at /);
 
+
     // A keeper that looks for the first time reports them as lapsed, not as pending.
     const fresh = new MemoryNotifier();
     const other = await Keeper.create({ ...config, stateFile: `${config.stateFile}.fresh` }, { notifier: fresh, pollingInterval: 50 });
@@ -239,6 +240,13 @@ describe('keeper on a local chain', { skip: skipChain }, () => {
     const first = kinds(fresh.take());
     assert.ok(first.includes('migration-lapsed') && first.includes('recovery-lapsed'), first.join(', '));
     assert.ok(!first.includes('migration-pending') && !first.includes('recovery-pending'), first.join(', '));
+
+    // Lapsed starts count as none, as on chain: the keeper relays new ones.
+    const again = (await chain.now()) + 3600n;
+    assert.equal((await keeper.relayRecover({ safe, deadline: again, signature: await chain.recoverSignature(safe, again) })).status, 'sent');
+    assert.equal((await keeper.relayInitiate({ safe, deadline: again, signature: await chain.initiateSignature(safe, again) })).status, 'sent');
+    await keeper.tick();
+    assert.deepEqual(kinds(notifier.take().filter((a) => a.kind !== 'Refilled')), ['RecoveryInitiated', 'Initiated']);
   });
 
   test('a first look reports a pending recovery; a restarted keeper reports a backup change it missed', async () => {

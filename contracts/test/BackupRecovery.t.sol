@@ -5,6 +5,7 @@ import {Safe} from "@safe-global/safe-contracts/Safe.sol";
 import {EscapeHatchModule} from "../src/EscapeHatchModule.sol";
 import {PQOwner} from "../src/PQOwner.sol";
 import {VaultSetup} from "../src/VaultSetup.sol";
+import {SlhDsaSha2_128_24Verifier} from "../src/verifiers/SlhDsaSha2_128_24Verifier.sol";
 import {HybridVaultBase} from "./HybridVault.t.sol";
 
 /// @dev Answers every ERC-1271 check with yes, even for an empty signature: never fit to be a backup.
@@ -346,6 +347,55 @@ contract BackupRecoveryTest is HybridVaultBase {
         assertTrue(safe.isOwner(address(pqOwner)));
     }
 
+    function test_aLapsedMigrationDoesNotBlockARecovery() public {
+        // An old escape-hatch start that nobody executed in time stands in no one's way: an owner who lost the PQ key
+        // still recovers.
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
+        bytes memory sig = _pqSign(pqSecretKey, pqOwner.digest(hatch.initiateDigest(address(safe), deadline)));
+        hatch.initiate(address(safe), deadline, sig);
+        (,, uint64 migrationReady,) = hatch.configs(address(safe));
+        vm.warp(uint256(migrationReady) + ESCAPE_DELAY + 1);
+        uint64 readyAt = _startRecovery();
+        vm.warp(readyAt);
+        hatch.executeRecovery(address(safe));
+        assertTrue(safe.isOwner(address(backup)));
+        vm.expectRevert(EscapeHatchModule.Lapsed.selector);
+        hatch.execute(address(safe));
+    }
+
+    function test_aStartRunsUntilExactlyDelayAfterReadyAt() public {
+        uint64 readyAt = _startRecovery();
+        uint256 snapshot = vm.snapshotState();
+        vm.warp(uint256(readyAt) + ESCAPE_DELAY + 1);
+        vm.expectRevert(EscapeHatchModule.Lapsed.selector);
+        hatch.executeRecovery(address(safe));
+        vm.revertToState(snapshot);
+        vm.warp(uint256(readyAt) + ESCAPE_DELAY); // the last second it can run
+        hatch.executeRecovery(address(safe));
+        assertTrue(safe.isOwner(address(backup)));
+    }
+
+    function test_aRecoveryConsumesTheEscapeStartsTheBackupSignedBefore() public {
+        // Before taking over, the backup key signs an escape-hatch start for the nonce of the day.
+        uint256 deadline = vm.getBlockTimestamp() + 30 days;
+        bytes memory early = _pqSign(backupSecretKey, backup.digest(hatch.initiateDigest(address(safe), deadline)));
+        vm.warp(_startRecovery());
+        hatch.executeRecovery(address(safe));
+        vm.expectRevert(EscapeHatchModule.InvalidSignature.selector);
+        hatch.initiate(address(safe), deadline, early);
+        // Signed now, against the new nonce, it works.
+        bytes memory fresh = _pqSign(backupSecretKey, backup.digest(hatch.initiateDigest(address(safe), deadline)));
+        hatch.initiate(address(safe), deadline, fresh);
+    }
+
+    function test_aBackupMayUseTheCompactParameterSet() public {
+        // Another verifier for the backup, so that a fault in one scheme does not lock both keys.
+        PQOwner compact = new PQOwner(new SlhDsaSha2_128_24Verifier(), keccak256("compact backup key"));
+        assertTrue(_execHybrid(address(hatch), 0, abi.encodeCall(EscapeHatchModule.setBackup, (address(compact)))));
+        (address slot,,) = hatch.recoveries(address(safe));
+        assertEq(slot, address(compact));
+    }
+
     function test_namingTheBackupAgainOrReconfiguringConsumesUnsentSignatures() public {
         // A recovery start signed ahead of time (an emergency kit) and never relayed.
         uint256 deadline = vm.getBlockTimestamp() + 30 days;
@@ -450,6 +500,16 @@ contract BackupRecoveryTest is HybridVaultBase {
         );
         vm.expectRevert();
         this.createSafe(three, refused);
+        // The same owners with a backup outside them: created, so the backup was the reason.
+        (bytes32 outsideKey,) = _pqKeygen("backup-outside-the-owners");
+        PQOwner outside = new PQOwner(verifier, outsideKey);
+        bytes memory accepted = abi.encodeCall(
+            VaultSetup.setup,
+            (pockets, hatch, address(pqOwner), ESCAPE_DELAY, address(outside), new address[](0), address(0))
+        );
+        Safe created = this.createSafe(three, accepted);
+        (address named,,) = hatch.recoveries(address(created));
+        assertEq(named, address(outside));
     }
 
     function createSafe(address[] memory owners, bytes memory setupData) external returns (Safe) {

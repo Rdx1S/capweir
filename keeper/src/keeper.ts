@@ -591,8 +591,7 @@ export class Keeper {
       const { client, account } = this.#signer();
       const module = this.config.escapeHatch;
       const slot = `initiate:${safe.address}`;
-      const readyAt = async () =>
-        (await client.readContract({ address: module, abi: escapeHatchAbi, functionName: 'configs', args: [safe.address] }))[2];
+      const readyAt = () => this.#liveReadyAt(client, safe.address, 'migration');
 
       const pending = await this.#stillPending(slot);
       if (pending) return { status: 'pending', tx: pending };
@@ -629,8 +628,7 @@ export class Keeper {
       const { client, account } = this.#signer();
       const module = this.config.escapeHatch;
       const slot = `recover:${safe.address}`;
-      const readyAt = async () =>
-        (await client.readContract({ address: module, abi: escapeHatchAbi, functionName: 'recoveries', args: [safe.address] }))[1];
+      const readyAt = () => this.#liveReadyAt(client, safe.address, 'recovery');
 
       const pending = await this.#stillPending(slot);
       if (pending) return { status: 'pending', tx: pending };
@@ -656,6 +654,21 @@ export class Keeper {
         return this.#relay(simulated.request, slot, `recovery start of ${safe.label}`);
       }, true);
     });
+  }
+
+  /**
+   * readyAt of the vault's pending migration or recovery, or 0n when there is none: one that lapsed (not executed
+   * within the delay after readyAt) counts as none, as on chain, so a new start can be relayed.
+   */
+  async #liveReadyAt(client: ReturnType<typeof connect>['client'], safe: Address, which: 'migration' | 'recovery'): Promise<bigint> {
+    const module = this.config.escapeHatch;
+    const [config, recovery, block] = await Promise.all([
+      client.readContract({ address: module, abi: escapeHatchAbi, functionName: 'configs', args: [safe] }),
+      client.readContract({ address: module, abi: escapeHatchAbi, functionName: 'recoveries', args: [safe] }),
+      client.getBlock(),
+    ]);
+    const readyAt = which === 'migration' ? config[2] : recovery[1];
+    return readyAt !== 0n && block.timestamp <= readyAt + BigInt(config[1]) ? readyAt : 0n;
   }
 
   #once(key: string, run: () => Promise<RelayResult>): Promise<RelayResult> {

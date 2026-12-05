@@ -102,7 +102,7 @@ request, not gas. The keeper relays this way.
 - `cancel`: Safe transaction, so both keys.
 - `execute`: anyone after the delay, for one more delay; removes every owner except the PQOwner and sets the
   threshold to 1. Not executed in that window, the migration lapses and must be started again, so a start that
-  could not run (the module disabled, a guard in its way) never runs weeks later by surprise.
+  could not run (the module disabled, a guard in its way) never runs more than one delay after it became ready.
 - `configure`: Safe transaction; also consumes every start signed for the old configuration and never relayed.
 
 A quantum attacker cannot start or cancel the migration. A classical thief who copied the PQ key can start it;
@@ -112,9 +112,10 @@ the PQ key.
 The same module recovers from a lost PQ key, which would otherwise lock the vault: with threshold 2 of {ECDSA,
 PQOwner}, or with PQGuard, every Safe transaction needs it, and so does the escape hatch.
 
-- `setBackup`: Safe transaction; names a backup PQOwner that is not an owner of the Safe, or none. It must answer
-  both ERC-1271 forms (Safe 1.4.1 calls one, 1.5.0 the other) and refuse an empty signature, checked when it is
-  named. Its key approves no transaction, so it stays offline (paper, a hardware token, an air-gapped machine with
+- `setBackup`: Safe transaction; names a backup PQOwner that is not an owner of the Safe, or none. As a sanity check
+  it must answer both ERC-1271 forms (Safe 1.4.1 calls one, 1.5.0 the other) and refuse an empty signature. That
+  does not prove it is post-quantum or can sign at all: before relying on a backup, have its key sign a test message
+  and check it with `isValidSignature` in an `eth_call`. Its key approves no transaction, so it stays offline (paper, a hardware token, an air-gapped machine with
   `tools/slh-dsa`), and its PQOwner may use another verifier or parameter set, so that one fault does not lock both
   keys. Naming a backup, even the same one again, consumes the recovery starts signed before.
 - `initiateRecovery`: the backup key's signature over Recover(safe, nonce, deadline), relayable, starts the same
@@ -124,9 +125,10 @@ PQOwner}, or with PQGuard, every Safe transaction needs it, and so does the esca
   for the backup among the owners and in the module's config, which PQGuard reads, and empties the backup slot.
 
 The escape hatch comes first: a recovery does not run while a migration is pending, and a migration that runs drops
-a pending recovery. So the backup never weakens the way out. An owner who lost the ECDSA key escapes with the PQ key
-even if a thief copied the backup and started a recovery before them; a thief holding the PQ key wins as before,
-backup or not. The backup helps when the PQ key is lost and nobody else holds it.
+a pending recovery. An owner who lost the ECDSA key escapes with the PQ key even if a thief copied the backup and
+started a recovery first, provided the escape starts within the delay of `RecoveryInitiated`, which the keeper
+alerts on. A thief holding the PQ key wins as before, backup or not. The backup helps when the PQ key is lost and
+nobody else holds it.
 
 The backup can only take the PQ key's place, so the vault still needs ECDSA and a PQ key day to day. A quantum
 attacker cannot start or cancel a recovery. A thief who copied the backup can start one; the keeper alerts on
@@ -193,8 +195,8 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   backup key, losing it, or a verifier that stops working, leaves the vault with what is already in its pockets.
   With one, a recovery takes the escape hatch's delay, during which the vault is as stuck as before; the guard
   accepts only the escape hatch's PQOwner, never the backup directly. A leaked backup can start a recovery that an
-  owner holding both day-to-day keys cancels, and it can never beat the escape hatch; with one of those keys lost,
-  the owner must still treat it as a key to replace, like a leaked PQ key.
+  owner holding both day-to-day keys cancels, and that loses to an escape started within the delay; with one of
+  those keys lost, the owner must still treat it as a key to replace, like a leaked PQ key.
 - **Signatures beyond the threshold.** The Safe checks the first `threshold` signatures in owner order, so tooling
   that sends every confirmation it has can leave the PQOwner's out of them. Pack exactly `threshold` with the
   PQOwner in (`packSafeSignatures(sigs, { threshold, required: pqOwner })` in the SDK). PQGuard, like the rest of

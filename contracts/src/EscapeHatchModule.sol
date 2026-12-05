@@ -16,7 +16,7 @@ import {ISafe} from "./interfaces/ISafe.sol";
 ///           place, among the owners and in this module (a PQGuard follows). Both lost: recover, then escape.
 ///         The Safe address, balances and positions stay where they are. Either runs from its readyAt for one more
 ///         `delay`, then lapses and must be started again, so a start that could not run in time (the module
-///         disabled, a guard in its way) never runs later by surprise.
+///         disabled, a guard in its way) never runs more than `delay` after it became ready.
 ///
 ///         Why the asymmetry is safe:
 ///         - A quantum attacker who derived the ECDSA key can start neither (both need a post-quantum key) and can
@@ -25,9 +25,9 @@ import {ISafe} from "./interfaces/ISafe.sol";
 ///           cancels it during the delay and replaces the copied key. Monitoring `Initiated` and `RecoveryInitiated`
 ///           is part of the setup.
 ///         - The escape hatch comes first: a recovery does not run while a migration is pending, and a migration that
-///           runs drops a pending recovery. So the backup never weakens the way out: an owner who lost the ECDSA key
-///           escapes with the PQ key even if the backup has leaked. The backup helps when the PQ key is lost and no
-///           one else holds it; a thief holding the PQ key wins as before.
+///           runs drops a pending recovery. An owner who lost the ECDSA key thus escapes with the PQ key even if a
+///           leaked backup started a recovery, provided the escape starts within `delay` of `RecoveryInitiated`. The
+///           backup helps when the PQ key is lost and no one else holds it; a thief holding the PQ key wins as before.
 /// @dev A single deployment serves many Safes; each Safe enables it as a module and calls `configure`, then
 ///      optionally `setBackup`. Reconfiguring consumes the signatures made for the old configuration.
 contract EscapeHatchModule is EIP712 {
@@ -251,6 +251,9 @@ contract EscapeHatchModule is EIP712 {
         r.readyAt = 0;
         r.backup = address(0);
         c.pqOwner = backup;
+        unchecked {
+            ++c.nonce; // escape-hatch starts the backup key signed before it took over do not count
+        }
         emit RecoveryExecuted(safe, lost, backup);
         bool ok = ISafe(safe)
             .execTransactionFromModule(

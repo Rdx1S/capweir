@@ -58,7 +58,7 @@ function describe(result: RelayResult): string {
     case 'already-frozen':
       return 'nothing sent: the vault is already frozen';
     case 'already-pending':
-      return `nothing sent: a migration is already pending (ready at unix ${result.readyAt})`;
+      return `nothing sent: one is already pending (ready at unix ${result.readyAt})`;
     case 'rejected':
       return `rejected by simulation, nothing sent: ${result.reason}`;
   }

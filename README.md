@@ -71,7 +71,9 @@ const signature = await signer.sign(secretKey, pqOwnerDigest({ chainId, pqOwner,
 
 In a browser the root key can live in a passkey instead: the WebAuthn PRF extension gives the passkey's secret
 bytes, from which the seed is derived each time the key signs, behind the user's biometric or PIN. Nothing secret
-is stored; the public key and the tree cache are.
+is stored; the public key and the tree cache are, and `recoverPasskeyRootKey` rebuilds them from the public key on
+chain. Each unlock gives the seed to the page's JavaScript, so unlock on a dedicated signing origin; synced passkeys
+share the secret with their provider ([limits](docs/architecture.md#known-limitations)).
 
 ```ts
 const key = await createPasskeyRootKey(signer, { rpName: 'Treasury', userName: 'Root key' }); // public: store it
@@ -120,6 +122,7 @@ git clone --recursive <repo-url> capweir && cd capweir
 (cd contracts && forge test)   # signs with real SLH-DSA keys through the SDK and the Rust signer (ffi)
 (cd contracts && scripts/test-safe-1.5.0.sh)   # the same suite on Safe v1.5.0 instead of the pinned v1.4.1
 (cd keeper && npm install && npm test)   # the keeper against the real contracts on anvil
+(cd demo && npm install && npm test)   # the SDK's x402 pocket guard on the stock x402 client
 ```
 
 ## How the verifier is checked
@@ -153,7 +156,9 @@ git clone --recursive <repo-url> capweir && cd capweir
 5. External audit.
 
 Done since the first prototype: the keeper ([`keeper/`](keeper/README.md)), the compact set's WebAssembly signer,
-PQGuard for multisigs with several ECDSA owners, a root key held by a passkey, and x402 helpers: `createPocketPaymentGuard` plugs into a stock
-x402 client's policy and hooks, so an agent signs no payment its pocket cannot or should not make (wrong chain or
-token, above a per-payment limit, to a payee outside an allowlist, frozen, or short, optionally waiting for the
-keeper's refill).
+PQGuard for multisigs with several ECDSA owners, a root key held by a passkey, and x402 helpers.
+`createPocketPaymentGuard` plugs into a stock x402 client's policy and hooks, so an agent signs no payment its
+pocket cannot or should not make: wrong chain or token, above a per-payment limit, to a payee outside an allowlist,
+valid for longer than allowed, frozen, or short (optionally waiting for the keeper's refill). It expects hostile
+merchants: it pays x402 v2 `exact` payments by EIP-3009 authorization only, holds every payment it approved until
+the chain shows the authorization used or expired, and checks what was signed before the client sends it.

@@ -141,10 +141,24 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   lets transactions through rather than lock the Safe, and the keeper warns while ECDSA owners can meet the
   threshold on their own, or while a fallback handler or another module acts around the guard.
 - **Passkey root keys.** `createPasskeyRootKey` derives the root key from a passkey's PRF output, a symmetric
-  secret that quantum computers do not break, so nothing secret is stored. A synced passkey shares that secret with
-  its sync provider, and a roaming authenticator sends the PRF output over a link protected by ECDH P-256, which a
-  quantum attacker who recorded it could open; a platform authenticator keeps it on the device. Losing the passkey
-  loses the key: keep the seed backed up offline for a vault's root.
+  secret that quantum computers do not break, so nothing secret is stored. The secret is only as private as the
+  passkey:
+  - Most platform passkeys (iCloud Keychain, Google Password Manager, password managers) are synced, and their sync
+    and account recovery use classical public-key cryptography. `backupEligible` on the root key says whether the
+    passkey can be synced, and `deviceBound: true` refuses such passkeys, leaving security keys.
+  - Signing in with a phone (hybrid transport) or a USB, NFC or BLE security key carries the PRF output over a
+    channel keyed by ECDH P-256, which a quantum attacker who recorded it could open later.
+  - Each unlock hands the seed itself to the page's JavaScript. Any script on an origin the passkey's rpId covers
+    can ask for it behind the usual prompt: cross-site scripting, a third-party script, a subdomain. Unlock root
+    keys on a dedicated signing origin with a strict Content Security Policy, no third-party scripts and the
+    narrowest rpId.
+  - JavaScript cannot promise to wipe memory: `fill(0)` clears the caller's copy, while the signer's working copies
+    in its workers are left to the garbage collector.
+
+  A lost credential id or tree cache is not a lost key: `recoverPasskeyRootKey` lets the user pick the passkey and
+  rebuilds both from the public key on chain (about 16 s), and the derivation is documented in `passkey.ts` so a
+  native CTAP2 tool can recover the seed from a security key. Losing the passkey itself loses the key: keep the seed
+  backed up offline for a vault's root.
 - **One PQ key for liveness.** With PQGuard every Safe transaction needs the PQ key, and so does the escape hatch.
   Losing the key, or a verifier that stops working, leaves the vault with what is already in its pockets; keep the
   PQ key backed up as carefully as the funds. The guard accepts only the escape hatch's PQOwner, not a backup one.

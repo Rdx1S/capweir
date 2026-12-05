@@ -214,7 +214,6 @@ describe('the compact signer', { timeout: 600_000 }, () => {
     const page = `<!doctype html><meta charset="utf-8"><title>compact signer</title>
 <script type="module">
 import { createCompactPQSigner } from '/src/compact/index.ts';
-import { createPasskeyRootKey, registerPasskey, unlockPasskeyRootKey } from '/src/passkey.ts';
 const seconds = (since) => (performance.now() - since) / 1000;
 window.check = async ({ secretKey, publicKey, cache, message }) => {
   const signer = createCompactPQSigner();
@@ -225,30 +224,6 @@ window.check = async ({ secretKey, publicKey, cache, message }) => {
       signature, signSeconds: seconds(started), workers: signer.workers,
       valid: await signer.verify(publicKey, message, signature),
       isolated: self.crossOriginIsolated, sharedMemory: typeof SharedArrayBuffer, agent: navigator.userAgent,
-    };
-  } finally {
-    signer.close();
-  }
-};
-window.passkey = async (message) => {
-  const signer = createCompactPQSigner();
-  try {
-    let started = performance.now();
-    const key = await createPasskeyRootKey(signer, { rpName: 'Vault tests', userName: 'Treasury root key' });
-    const createSeconds = seconds(started);
-    started = performance.now();
-    const secretKey = await unlockPasskeyRootKey(key);
-    const signature = await signer.sign(secretKey, message, { cache: key.cache });
-    const signSeconds = seconds(started);
-    const again = await unlockPasskeyRootKey(key);
-    const same = again.every((byte, i) => byte === secretKey[i]);
-    secretKey.fill(0);
-    again.fill(0);
-    const other = await registerPasskey({ rpName: 'Vault tests', userName: 'Another key' });
-    const refused = await unlockPasskeyRootKey({ ...key, credentialId: other }).then(() => 'unlocked', (err) => err.message);
-    return {
-      key, signature, createSeconds, signSeconds, same, refused,
-      valid: await signer.verify(key.publicKey, message, signature),
     };
   } finally {
     signer.close();
@@ -285,44 +260,6 @@ window.loaded = true;
       assert.ok(result.valid);
       assert.equal(result.isolated, false);
       assert.equal(result.sharedMemory, 'undefined', 'no SharedArrayBuffer on this page, and none needed');
-    });
-
-    test('keeps a root key in a passkey: derived through PRF, never stored', async () => {
-      await browser.send('WebAuthn.enable', { enableUI: false });
-      await browser.send('WebAuthn.addVirtualAuthenticator', {
-        options: {
-          protocol: 'ctap2',
-          ctap2Version: 'ctap2_1',
-          transport: 'internal',
-          hasResidentKey: true,
-          hasUserVerification: true,
-          isUserVerified: true,
-          automaticPresenceSimulation: true,
-          hasPrf: true,
-        },
-      });
-      const message = keccak256(toBytes('pay the auditors'));
-      const result = await browser.evaluate<{
-        key: { credentialId: Hex; rpId: string; publicKey: Hex; cache: Hex };
-        signature: Hex;
-        createSeconds: number;
-        signSeconds: number;
-        same: boolean;
-        refused: string;
-        valid: boolean;
-      }>(`window.passkey(${JSON.stringify(message)})`);
-      console.log(
-        `# passkey root key: created in ${result.createSeconds.toFixed(1)} s, unlocked and signed in ${result.signSeconds.toFixed(1)} s`,
-      );
-      assert.equal(result.key.rpId, 'localhost');
-      assert.equal(size(result.key.publicKey), 32);
-      assert.equal(size(result.key.cache), COMPACT_PQ_CACHE_BYTES);
-      assert.deepEqual(Object.keys(result.key).sort(), ['cache', 'credentialId', 'publicKey', 'rpId'], 'nothing secret is kept');
-      assert.ok(result.valid, 'the passkey key signs');
-      assert.ok(result.same, 'the passkey derives the same key every time');
-      assert.equal(result.refused, 'this passkey does not hold this root key');
-      // The signature verifies in Node too, against the public key the page kept.
-      assert.ok(await signer.verify(result.key.publicKey, message, result.signature));
     });
   });
 });

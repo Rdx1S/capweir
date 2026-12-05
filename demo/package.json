@@ -25,6 +25,7 @@
     "fork": "anvil --fork-url https://sepolia.base.org --silent",
     "demo:local": "DEMO_MODE=local node src/demo.ts",
     "demo:live": "DEMO_MODE=live node src/demo.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
   }
 }

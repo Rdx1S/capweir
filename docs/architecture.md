@@ -157,7 +157,7 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   breaks under a quantum computer, which defeats the purpose. Aggregation only pays off at mempool scale; EIP-8288
   will provide it at the protocol level.
 - **Two parameter sets behind one interface.** FIPS 205 128s is standardized, has no practical signature limit and
-  works with existing signers and HSMs. The SP 800-230 draft set cuts a root transaction from ~1.04M to ~331k gas
+  works with existing signers and HSMs. The SP 800-230 draft set cuts a root transaction from ~1.05M to ~331k gas
   and halves calldata, for a hard limit of 2^24 signatures per key and slower signing. A vault root signs a few
   times a day at most: 2^24 signatures last 46 years at 1,000 a day and about 4,600 years at 10 a day. The set fits
   roots that sign rarely and never fits keys that sign per payment.

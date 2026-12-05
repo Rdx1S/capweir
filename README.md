@@ -49,7 +49,7 @@ Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra)
 | Operation | SLH-DSA-SHA2-128s | SLH-DSA-SHA2-128-24 (SP 800-230 draft) |
 |---|---|---|
 | Signature verification | ~800k (7,856-byte signature) | ~150k (3,856-byte signature) |
-| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.04M, plus ~8 KB of calldata | ~331k, plus ~4 KB of calldata |
+| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.05M, plus ~8 KB of calldata | ~331k, plus ~4 KB of calldata |
 | Pocket refill (ERC-20, first top-up) | ~106k | ~106k |
 | PQGuard's checks per Safe transaction | ~20k | ~20k |
 
@@ -90,7 +90,7 @@ contracts/                  Foundry project
                             and SlhDsaSha2_128_24Verifier (SP 800-230 draft)
   src/PQOwner.sol           ERC-1271 post-quantum co-signer for Safe (both 1271 forms)
   src/PocketModule.sol      agent budgets, guardians, freezing
-  src/EscapeHatchModule.sol timelocked migration to PQ-only ownership
+  src/EscapeHatchModule.sol timelocked migration to PQ-only ownership; recovery to a backup PQ key
   src/PQGuard.sol           keeps the PQ signature mandatory in multisigs with several ECDSA owners
   src/VaultSetup.sol        one-transaction vault configuration (delegatecalled by Safe.setup)
   test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures

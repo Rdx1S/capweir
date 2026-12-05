@@ -41,7 +41,7 @@ npm run init          # prints the relayer address, the only account to fund
 Fund the relayer with test tokens, which faucets give away: about 0.0002 Base Sepolia ETH and 1 test USDC. The
 [CDP faucet](https://portal.cdp.coinbase.com/onchain-tools/faucet) has both (0.0001 ETH or 1 USDC per claim, free
 account); the [Circle faucet](https://faucet.circle.com) gives USDC without an account (network Base Sepolia). A first
-run uses about 6.3M gas and 34 KB of calldata, roughly 0.00005 ETH at 0.006 gwei, and the demo checks the relayer's
+run uses about 7.2M gas and 38 KB of calldata, roughly 0.00004 ETH at 0.006 gwei, and the demo checks the relayer's
 balance against current fees before it sends anything. Then:
 
 ```sh

@@ -12,7 +12,7 @@ A two-minute, end-to-end run on Base Sepolia:
    payment is refused and no refill is due. The same client with the SDK's pocket guard installed signs nothing
    at that point and says why: the pocket is short, and when the next window opens. `npm test` runs the guard on
    the stock client against hostile merchants (no network).
-5. **Window 2.** The budget resets; the pocket is topped up again.
+5. **Window 2.** The budget resets; the pocket is topped up again, and the agent pays through the pocket guard.
 6. **Brake.** The owner freezes the vault with the post-quantum key alone. The signature needs no transaction
    from the key: the keeper relays it after simulating it, then reports the freeze. Refills now revert with
    `Frozen()`; the agent can spend only what is already in its pocket, and the guarded agent stops paying.

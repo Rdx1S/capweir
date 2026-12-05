@@ -191,7 +191,15 @@ export async function createPasskeyRootKey(
       if (made) await forgetPasskey(rpId, credentialId);
       throw new PasskeyError(refused);
     }
-    const keys = await signer.generateKeyPair(seed, { onProgress: options.onProgress });
+    let keys: Awaited<ReturnType<CompactPQSigner['generateKeyPair']>>;
+    try {
+      keys = await signer.generateKeyPair(seed, { onProgress: quiet(options.onProgress) });
+    } catch (err) {
+      throw new PasskeyError(`the root key was not generated: ${message(err)}`, { credentialId, cause: err });
+    }
+    if (!holds(seed, publicKeyBytes(keys.publicKey))) {
+      throw new PasskeyError('the signer returned a key this passkey does not hold', { credentialId });
+    }
     return {
       credentialId,
       rpId,
@@ -237,7 +245,7 @@ export async function recoverPasskeyRootKey(
   const { seed, flags, credentialId } = await unlock(rpId, options.credentialId);
   try {
     if (!holds(seed, publicKey)) throw new PasskeyError('this passkey does not hold this root key');
-    const keys = await signer.generateKeyPair(seed, { onProgress: options.onProgress });
+    const keys = await signer.generateKeyPair(seed, { onProgress: quiet(options.onProgress) });
     if (keys.publicKey.toLowerCase() !== options.publicKey.toLowerCase()) {
       throw new PasskeyError('this passkey does not hold this root key');
     }
@@ -272,40 +280,70 @@ async function unlock(rpId: string, credentialId: Hex | undefined): Promise<Unlo
     },
   })) as PublicKeyCredential | null;
   if (!assertion) throw new PasskeyError('the passkey gave no answer');
-  const flags = flagsOf((assertion.response as AuthenticatorAssertionResponse).authenticatorData);
-  if ((flags & USER_VERIFIED) === 0) throw new PasskeyError('the passkey did not verify the user');
-  const results = (assertion.getClientExtensionResults() as { prf?: { results?: { first?: unknown } } }).prf?.results;
-  if (results?.first === undefined) {
-    throw new PasskeyError('the passkey returned no PRF output: it cannot hold a root key', { unsupported: true });
-  }
-  const prf = prfBytes(results.first);
+  // The PRF output first: whatever is refused below, the browser's copy of it is wiped.
+  const first = (assertion.getClientExtensionResults() as { prf?: { results?: { first?: unknown } } }).prf?.results?.first;
+  const prf = first === undefined ? undefined : prfBytes(first);
   try {
+    const flags = flagsOf((assertion.response as AuthenticatorAssertionResponse).authenticatorData);
+    if ((flags & USER_VERIFIED) === 0) throw new PasskeyError('the passkey did not verify the user');
+    if (!prf) throw new PasskeyError('the passkey returned no PRF output: it cannot hold a root key', { unsupported: true });
     return { seed: await passkeySeedFromPrf(prf), flags, credentialId: toHex(new Uint8Array(assertion.rawId)) };
   } finally {
-    prf.fill(0);
+    prf?.fill(0);
   }
 }
 
 /**
- * The PRF output as 32 bytes of our own. Browsers return an ArrayBuffer; a typed array or one from another realm
- * (an iframe, a WebView bridge) is read through its buffer. Anything else, or another length, is refused: an empty
- * input key would give every user the same public seed.
+ * The PRF output as 32 bytes of our own; the buffer it came in is wiped. Browsers return an ArrayBuffer; a typed array
+ * or one from another realm (an iframe, a WebView bridge) is read through its buffer. Anything else, another length,
+ * or all zeros is refused: an empty or constant input key would give every user the same public seed.
  */
 function prfBytes(value: unknown): Uint8Array {
-  let bytes: Uint8Array | undefined;
-  if (ArrayBuffer.isView(value)) bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  else if (Object.prototype.toString.call(value) === '[object ArrayBuffer]') bytes = new Uint8Array(value as ArrayBuffer);
-  if (bytes?.length !== PRF_BYTES) {
-    throw new PasskeyError(`the passkey returned a malformed PRF output: expected ${PRF_BYTES} bytes`);
-  }
-  const copy = new Uint8Array(bytes);
+  const bytes = bufferBytes(value);
   try {
-    bytes.fill(0);
-  } catch {
-    // A buffer we may not write to keeps its bytes; ours is the copy.
+    if (bytes?.length !== PRF_BYTES) {
+      throw new PasskeyError(`the passkey returned a malformed PRF output: expected ${PRF_BYTES} bytes`);
+    }
+    const copy = new Uint8Array(bytes);
+    if (copy.every((byte) => byte === 0)) throw new PasskeyError('the passkey returned an all-zero PRF output');
+    return copy;
+  } finally {
+    try {
+      bytes?.fill(0);
+    } catch {
+      // A buffer we may not write to keeps its bytes.
+    }
   }
-  return copy;
 }
+
+/** ArrayBuffer's own byteLength getter: it accepts an ArrayBuffer of any realm, and nothing that only looks like one. */
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get as (this: unknown) => number;
+
+/** The bytes of an ArrayBuffer or of a view into one, or undefined. */
+function bufferBytes(value: unknown): Uint8Array | undefined {
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  try {
+    const length = arrayBufferByteLength.call(value);
+    return new Uint8Array(value as ArrayBuffer, 0, length);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A progress callback whose errors cannot stop key generation. */
+function quiet(onProgress: ((done: number, total: number) => void) | undefined) {
+  return onProgress === undefined
+    ? undefined
+    : (done: number, total: number) => {
+        try {
+          onProgress(done, total);
+        } catch {
+          // Progress is for display only.
+        }
+      };
+}
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** Why a passkey with these flags cannot hold the root key, if it cannot. */
 function refusalFor(flags: number, options: { deviceBound?: boolean }): string | undefined {

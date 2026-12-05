@@ -17,6 +17,7 @@ import {
   parseUnits,
   publicActions,
   zeroAddress,
+  zeroHash,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
@@ -55,15 +56,20 @@ interface PocketFake {
   chainId?: number;
   /** EIP-3009 nonces the chain has seen used. */
   used?: Set<string>;
+  /** The token has no authorizationState. */
+  noEip3009?: boolean;
+  /** authorizationState reads fail. */
+  nonceReadsFail?: boolean;
 }
 
 /** A pocket whose state the test sets; the reader answers the reads the guard makes. */
 function fakePocket(state: PocketFake) {
   let now = BigInt(Math.floor(Date.now() / 1000)); // signed payments expire by the wall clock
+  let block = 100n;
   const reader: PocketReader = {
     getChainId: async () => state.chainId ?? 8453,
     async getBlock() {
-      return { number: 1n, timestamp: now };
+      return { number: block, timestamp: now };
     },
     async readContract({ functionName, args }) {
       if (functionName === 'getPocket') {
@@ -80,14 +86,23 @@ function fakePocket(state: PocketFake) {
       if (functionName === 'safeFrozen') return state.safeFrozen ?? false;
       if (functionName === 'refillable') return state.refillable ?? 0n;
       if (functionName === 'balanceOf') return state.balance;
-      if (functionName === 'authorizationState') return state.used?.has(String(args?.[1])) ?? false;
+      if (functionName === 'authorizationState') {
+        if (state.noEip3009) throw new Error('execution reverted');
+        if (state.nonceReadsFail && args?.[1] !== zeroHash) throw new Error('too many requests');
+        return state.used?.has(String(args?.[1])) ?? false;
+      }
       throw new Error(`unexpected read ${functionName}`);
     },
     async getBalance() {
       return 0n;
     },
   };
-  return { reader, state, tick: (seconds: bigint) => (now += seconds), now: () => now };
+  return {
+    reader,
+    state,
+    tick: (seconds: bigint) => (now += seconds),
+    setBlock: (number: bigint) => (block = number),
+  };
 }
 
 const requirement = (overrides: Partial<PaymentRequirementsLike> = {}): PaymentRequirementsLike => ({
@@ -120,14 +135,15 @@ const signedFor = (r: PaymentRequirementsLike, changes: Record<string, string> =
   },
 });
 
-/** Approves `r`, then reports it signed, as the x402 client does around the scheme. */
+/** Approves `r`, then reports it signed, as the x402 client does around the scheme: the payload, or the refusal. */
 async function pay(guard: PocketPaymentGuard, r: PaymentRequirementsLike, changes?: Record<string, string>) {
   const verdict = await guard.beforePayment({ paymentRequired: V2, selectedRequirements: r });
   if (verdict) return verdict;
   const paymentPayload = signedFor(r, changes);
-  await guard.afterPaymentCreation({ selectedRequirements: r, paymentPayload });
+  await guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload });
   return paymentPayload;
 }
+const reasonOf = (result: unknown) => String((result as { reason?: string }).reason);
 
 describe('the pocket payment guard', () => {
   test('keeps only the requirements this pocket may pay, and explains when none qualifies', async () => {
@@ -143,10 +159,11 @@ describe('the pocket payment guard', () => {
     const ok = requirement();
     const refused: [PaymentRequirementsLike, string][] = [
       [requirement({ network: 'eip155:1' }), 'the payment is on eip155:1, the pocket on eip155:8453'],
-      [requirement({ asset: '0x0000000000000000000000000000000000000001' }), /the pocket holds 0x8335/.source],
+      [requirement({ asset: '0x0000000000000000000000000000000000000001' }), 'the pocket holds 0x8335'],
       [requirement({ amount: '20001' }), 'the payment of 20001 is above the limit of 20000'],
-      [requirement({ payTo: '0x0000000000000000000000000000000000000002' }), /is not allowed/.source],
+      [requirement({ payTo: '0x0000000000000000000000000000000000000002' }), 'is not allowed'],
       [requirement({ amount: 'lots' }), 'the payment has no amount'],
+      [requirement({ amount: '0' }), 'the payment has no amount'],
       [requirement({ scheme: 'batch-settlement' }), 'the guard pays exact payments only, not batch-settlement'],
       [requirement({ extra: { assetTransferMethod: 'permit2' } }), 'the guard pays by EIP-3009 authorization only, not permit2'],
       [requirement({ maxTimeoutSeconds: 315_576_000 }), 'the payment would stay valid for 315576000 s, above the limit of 300 s'],
@@ -157,7 +174,7 @@ describe('the pocket payment guard', () => {
     assert.deepEqual(guard.policy(1, [ok]), [ok], 'x402 v1: kept, for beforePayment to refuse');
     for (const [r, reason] of refused) {
       const verdict = await guard.beforePayment({ paymentRequired: V2, selectedRequirements: r });
-      assert.match(String(verdict?.reason), new RegExp(reason.replace(/[()]/g, '\\$&')));
+      assert.ok(String(verdict?.reason).includes(reason), `${verdict?.reason} should say ${reason}`);
     }
     assert.deepEqual(await guard.beforePayment({ paymentRequired: { x402Version: 1 }, selectedRequirements: ok }), {
       abort: true,
@@ -166,16 +183,22 @@ describe('the pocket payment guard', () => {
     assert.equal(guard.held(), 0n, 'nothing refused is held');
   });
 
-  test('checks the chain it reads and the pocket it pays from', async () => {
+  test('checks the chain it reads, the token it pays in and the pocket it pays from', async () => {
     const pocket = fakePocket({ balance: 30_000n, chainId: 1 });
     await assert.rejects(
       createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK }),
       /reads chain 1, but the guard is for eip155:8453/,
     );
     pocket.state.chainId = 8453;
+    pocket.state.noEip3009 = true;
+    await assert.rejects(
+      createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK }),
+      /does not answer EIP-3009 authorizationState/,
+    );
+    pocket.state.noEip3009 = false;
     const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
     pocket.state.token = '0x0000000000000000000000000000000000000001';
-    assert.match(String(((await pay(guard, requirement())) as { reason?: string }).reason), /changed its agent or token/);
+    assert.match(reasonOf(await pay(guard, requirement())), /changed its agent or token/);
     pocket.state.token = TOKEN;
     pocket.state.agent = '0x0000000000000000000000000000000000000002';
     assert.deepEqual(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }), {
@@ -189,15 +212,12 @@ describe('the pocket payment guard', () => {
     const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
     const ask = (r = requirement()) => guard.beforePayment({ paymentRequired: V2, selectedRequirements: r });
     assert.equal(await ask(), undefined);
-    await guard.afterPaymentFailure({ selectedRequirements: requirement() }); // another object: nothing released
-    assert.equal(guard.held(), 10_000n);
+    assert.equal(guard.held(), 0n, 'approval holds nothing: only a signed payment is held');
 
     pocket.state.balance = 4_000n;
-    pocket.state.used = new Set();
     assert.deepEqual(await ask(), {
       abort: true,
-      reason:
-        'the pocket holds 4000 with 10000 held back for signed payments not yet settled, the payment needs 10000; the next window opens in 10 s',
+      reason: 'the pocket holds 4000, the payment needs 10000; the next window opens in 10 s',
     });
     pocket.state.refillable = 26_000n;
     assert.match(String((await ask())?.reason), /a refill of 26000 is due now$/);
@@ -209,7 +229,7 @@ describe('the pocket payment guard', () => {
     });
   });
 
-  test('refuses at once a payment above the cap, and can wait for a refill below it', async () => {
+  test('refuses at once what no refill can cover, and can wait for a refill below the cap', async () => {
     const pocket = fakePocket({ balance: 0n });
     const guard = await createPocketPaymentGuard({
       client: pocket.reader,
@@ -220,10 +240,7 @@ describe('the pocket payment guard', () => {
     });
     let started = Date.now();
     const aboveCap = await guard.beforePayment({ paymentRequired: V2, selectedRequirements: requirement({ amount: '40000' }) });
-    assert.equal(
-      aboveCap?.reason,
-      'the pocket holds 0, and the payment of 40000 is above its cap of 30000, which no refill exceeds',
-    );
+    assert.equal(aboveCap?.reason, 'the pocket holds 0, and the payment of 40000 is above its cap of 30000, which no refill exceeds');
     assert.ok(Date.now() - started < 500, 'no wait for what no refill can cover');
 
     setTimeout(() => {
@@ -244,38 +261,88 @@ describe('the pocket payment guard', () => {
     assert.ok((await gaveUp.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }))?.abort);
   });
 
-  test('holds each approved payment until the chain shows it used or expired', async () => {
+  test('holds each signed payment until the chain shows it used or expired', async () => {
     const pocket = fakePocket({ balance: 10_000n, used: new Set() });
     const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
-    const ask = (r: PaymentRequirementsLike) => guard.beforePayment({ paymentRequired: V2, selectedRequirements: r });
 
-    // Two payments at once against one balance: one is approved.
-    const [a, b] = [requirement(), requirement()];
-    const verdicts = await Promise.all([ask(a), ask(b)]);
-    assert.deepEqual(verdicts.map((v) => v?.abort ?? false).sort(), [false, true]);
-    const approved = verdicts[0] === undefined ? a : b;
-    const paid = signedFor(approved);
-    await guard.afterPaymentCreation({ selectedRequirements: approved, paymentPayload: paid });
+    // Two payments at once against one balance: both may be approved, but only one signed payment passes.
+    const results = await Promise.allSettled([pay(guard, requirement()), pay(guard, requirement())]);
+    assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+    const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    assert.match(String(refused.reason), /stopped a signed payment: the pocket holds 10000 with 10000 held back/);
+    const paid = (results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<PaymentPayloadLike>).value;
     assert.equal(guard.held(), 10_000n);
 
     // The merchant keeps the signed payment and says it failed: it stays held, so nothing more is signed.
-    await guard.afterPayment({ paymentPayload: paid, requirements: approved, settleResponse: { success: false, errorReason: 'oops' } });
-    assert.match(String((await ask(requirement()))?.reason), /with 10000 held back for signed payments not yet settled/);
+    await guard.afterPayment({ paymentPayload: paid, requirements: paid.accepted, settleResponse: { success: false, errorReason: 'oops' } });
+    assert.match(String((await guard.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }))?.reason), /with 10000 held back/);
 
     // It settles later, after a refill: the nonce is used and the balance shows it, so the hold clears.
     pocket.state.used?.add((paid.payload.authorization as { nonce: string }).nonce);
     pocket.state.balance = 20_000n;
-    const next = requirement();
-    assert.equal(await ask(next), undefined);
-    await guard.afterPaymentCreation({ selectedRequirements: next, paymentPayload: signedFor(next) });
+    await pay(guard, requirement());
     assert.equal(guard.held(), 10_000n, 'only the new payment is held');
 
-    // One the merchant never settles stops counting once the chain passes its validBefore.
+    // One the merchant never settles stops counting once the chain passes its validBefore, even while the nonce
+    // reads fail: expiry needs no read.
     pocket.state.balance = 10_000n;
-    assert.match(String((await ask(requirement()))?.reason), /held back for signed payments/);
+    assert.match(reasonOf(await pay(guard, requirement())), /held back for signed payments/);
     pocket.tick(120n);
-    assert.equal(await ask(requirement()), undefined, 'expired: no longer held');
-    assert.equal(guard.held(), 10_000n, 'only the payment just approved');
+    pocket.state.nonceReadsFail = true;
+    assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }), undefined);
+    assert.equal(guard.held(), 0n);
+  });
+
+  test('never reads the pocket at a block before one it has seen', async () => {
+    // P1 settles at block 101; a lagging node then answers with block 100, where the balance still holds P1's funds.
+    const pocket = fakePocket({ balance: 10_000n, used: new Set() });
+    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
+    const p1 = (await pay(guard, requirement())) as PaymentPayloadLike;
+    const balanceAt = new Map([[100n, 10_000n], [101n, 0n]]);
+    const usedAt = (block: bigint) => block >= 101n;
+    const reads: bigint[] = [];
+    const lagging: PocketReader = {
+      ...pocket.reader,
+      async readContract(args) {
+        if (args.blockNumber !== undefined) reads.push(args.blockNumber);
+        if (args.functionName === 'balanceOf') return balanceAt.get(args.blockNumber ?? 101n);
+        if (args.functionName === 'authorizationState' && args.args?.[1] !== zeroHash) return usedAt(args.blockNumber ?? 101n);
+        return pocket.reader.readContract(args);
+      },
+    };
+    const behind = await createPocketPaymentGuard({
+      client: lagging,
+      pocket: POCKET,
+      network: NETWORK,
+      pending: guard.pending(),
+    });
+    pocket.setBlock(101n);
+    assert.match(String((await behind.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }))?.reason), /holds 0/);
+    assert.equal(behind.held(), 0n, 'P1 settled');
+    pocket.setBlock(100n); // the lagging node
+    const verdict = await behind.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() });
+    assert.match(String(verdict?.reason), /holds 0/, 'read at block 101 again, not 100');
+    assert.equal(reads.at(-1), 101n);
+    assert.ok(p1);
+  });
+
+  test('carries pending payments over to a new guard, and caps how many are outstanding', async () => {
+    const pocket = fakePocket({ balance: 100_000n, cap: 100_000n });
+    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, maxPending: 2 });
+    await pay(guard, requirement());
+    await pay(guard, requirement());
+    assert.match(reasonOf(await pay(guard, requirement())), /2 signed payments are not settled yet, the most the guard lets out at once/);
+    const pending = guard.pending();
+    assert.deepEqual(pending.map((p) => [p.amount, p.payTo]), [[10_000n, MERCHANT], [10_000n, MERCHANT]]);
+
+    pocket.state.balance = 20_000n;
+    const restarted = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, pending });
+    assert.equal(restarted.held(), 20_000n);
+    assert.match(reasonOf(await pay(restarted, requirement())), /with 20000 held back/);
+    await assert.rejects(
+      createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, pending: [{ ...pending[0], nonce: '0x12' }] }),
+      /not 32 bytes/,
+    );
   });
 
   test('stops a signed payment that is not the one approved', async () => {
@@ -290,7 +357,7 @@ describe('the pocket payment guard', () => {
     ];
     for (const [changes, reason] of tampered) {
       await assert.rejects(pay(guard, requirement(), changes), reason);
-      assert.equal(guard.held(), 0n, 'the hold of a stopped payment is released');
+      assert.equal(guard.held(), 0n, 'nothing is held for a stopped payment');
     }
     const r = requirement();
     assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: r }), undefined);
@@ -299,28 +366,25 @@ describe('the pocket payment guard', () => {
       accepted: { ...r, extra: { assetTransferMethod: 'permit2' } },
       payload: { permit2Authorization: {}, signature: '0x' },
     };
-    await assert.rejects(guard.afterPaymentCreation({ selectedRequirements: r, paymentPayload: permit2 }), /not an EIP-3009/);
     await assert.rejects(
-      guard.afterPaymentCreation({ selectedRequirements: requirement(), paymentPayload: signedFor(requirement()) }),
+      guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload: permit2 }),
+      /not an EIP-3009/,
+    );
+    const unapproved = requirement();
+    await assert.rejects(
+      guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: unapproved, paymentPayload: signedFor(unapproved) }),
       /approved no such payment/,
     );
-    const approved = await pay(guard, requirement());
-    assert.equal((approved as PaymentPayloadLike).x402Version, 2);
+    const once = signedFor(r);
+    await guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload: once });
+    await assert.rejects(
+      guard.afterPaymentCreation({ paymentRequired: V2, selectedRequirements: r, paymentPayload: once }),
+      /nonce is already held/,
+    );
     assert.equal(guard.held(), 10_000n);
   });
 
-  test('releases the hold of a payment that was never signed', async () => {
-    const pocket = fakePocket({ balance: 10_000n });
-    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK });
-    const r = requirement();
-    assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: r }), undefined);
-    assert.equal(guard.held(), 10_000n);
-    await guard.afterPaymentFailure({ selectedRequirements: r });
-    assert.equal(guard.held(), 0n);
-    assert.equal(await guard.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }), undefined);
-  });
-
-  test('reports each payment, whatever the merchant answers, and never throws', async () => {
+  test('reports each payment, whatever the merchant answers, never throws, and counts payments it did not check', async () => {
     const { reader } = fakePocket({ balance: 30_000n });
     const payments: PaymentRecord[] = [];
     const guard = await createPocketPaymentGuard({
@@ -335,8 +399,10 @@ describe('the pocket payment guard', () => {
     const paid = signedFor(requirement());
     const nonce = (paid.payload.authorization as { nonce: Hex }).nonce;
     await guard.afterPayment({ paymentPayload: paid, requirements: requirement(), settleResponse: { success: true, transaction: tx } });
+    assert.equal(guard.held(), 10_000n, 'a payment the guard did not check counts until the chain shows it');
     const hostile = { success: false, transaction: 'not a hash', errorReason: 'invalid_exact_evm_insufficient_balance', amount: '0.0001' };
-    await guard.afterPayment({ paymentPayload: signedFor(requirement({ amount: '7' })), requirements: requirement({ amount: '7' }), settleResponse: hostile });
+    const seven = signedFor(requirement({ amount: '7' }));
+    await guard.afterPayment({ paymentPayload: seven, requirements: requirement({ amount: '7' }), settleResponse: hostile });
     await guard.afterPayment({
       paymentPayload: { x402Version: 2, accepted: requirement(), payload: { authorization: null } },
       requirements: requirement({ amount: 'nonsense', payTo: 'nowhere' }),
@@ -350,7 +416,7 @@ describe('the pocket payment guard', () => {
         payTo: MERCHANT,
         asset: TOKEN,
         network: NETWORK,
-        nonce: (payments[1] as PaymentRecord).nonce,
+        nonce: (seven.payload.authorization as { nonce: Hex }).nonce,
         transaction: undefined,
         reason: 'invalid_exact_evm_insufficient_balance',
       },
@@ -370,7 +436,7 @@ describe('the pocket payment guard', () => {
     }
   });
 
-  test('installs its policy and hooks on an x402 client', async () => {
+  test('installs its policy and hooks, and refuses payloads it did not check', async () => {
     const { reader } = fakePocket({ balance: 30_000n });
     const guard = await createPocketPaymentGuard({ client: reader, pocket: POCKET, network: NETWORK });
     const registered: string[] = [];
@@ -378,21 +444,28 @@ describe('the pocket payment guard', () => {
       [guard.policy, 'policy'],
       [guard.beforePayment, 'before'],
       [guard.afterPaymentCreation, 'created'],
-      [guard.afterPaymentFailure, 'failed'],
       [guard.afterPayment, 'response'],
     ]);
+    let next: () => PaymentPayloadLike = () => signedFor(requirement());
     const client = {
       registerPolicy: (policy: unknown) => (registered.push(hooks.get(policy) ?? '?'), client),
       onBeforePaymentCreation: (hook: unknown) => (registered.push(hooks.get(hook) ?? '?'), client),
       onAfterPaymentCreation: (hook: unknown) => (registered.push(hooks.get(hook) ?? '?'), client),
-      onPaymentCreationFailure: (hook: unknown) => (registered.push(hooks.get(hook) ?? '?'), client),
       onPaymentResponse: (hook: unknown) => (registered.push(hooks.get(hook) ?? '?'), client),
+      createPaymentPayload: async (_paymentRequired: never): Promise<PaymentPayloadLike> => next(),
     };
     assert.equal(guard.install(client), client);
-    assert.deepEqual(registered, ['policy', 'before', 'created', 'failed', 'response']);
+    assert.deepEqual(registered, ['policy', 'before', 'created', 'response']);
+    // A client whose hooks never ran (as when a failure hook recovers): its payload is refused.
+    await assert.rejects(client.createPaymentPayload(V2 as never), /stopped a payment it did not check/);
+    next = () => {
+      throw new Error('the signer timed out');
+    };
+    await assert.rejects(client.createPaymentPayload(V2 as never), /the signer timed out/);
+    assert.equal(guard.held(), 0n);
   });
 
-  test('refuses a pocket that does not exist, or one of native coin', async () => {
+  test('refuses a pocket that does not exist, or one of native coin, at once', async () => {
     const reader = (token: Address, agent: Address): PocketReader => ({
       getChainId: async () => 8453,
       getBlock: async () => ({ number: 1n, timestamp: 1n }),
@@ -409,6 +482,12 @@ describe('the pocket payment guard', () => {
       createPocketPaymentGuard({ client: reader(zeroAddress, AGENT), pocket: POCKET, network: NETWORK }),
       /native coin/,
     );
+    const pocket = fakePocket({ balance: 0n });
+    const guard = await createPocketPaymentGuard({ client: pocket.reader, pocket: POCKET, network: NETWORK, waitForRefillMs: 2_000 });
+    pocket.state.agent = zeroAddress; // the vault removed the pocket
+    const started = Date.now();
+    assert.match(String((await guard.beforePayment({ paymentRequired: V2, selectedRequirements: requirement() }))?.reason), /has no pocket/);
+    assert.ok(Date.now() - started < 500, 'no wait for a pocket that is gone');
   });
 
   test('tries a read pinned to a block once more before giving up', async () => {
@@ -512,13 +591,12 @@ describe('readPocket against the PocketModule contract', { skip: skipChain }, ()
     assert.equal(state.frozen, true);
     assert.equal(state.refillable, 0n);
 
-    // A guard on this pocket signs nothing now.
-    const guard = await createPocketPaymentGuard({ client: vault, pocket: ref, network: 'eip155:31337' });
-    const verdict = await guard.beforePayment({
-      paymentRequired: V2,
-      selectedRequirements: { ...requirement({ network: 'eip155:31337', asset: token, amount: '1' }) },
-    });
-    assert.match(String(verdict?.reason), /frozen/);
+    // A guard refuses this pocket: the mock token has no EIP-3009 authorizations, which x402 exact payments use.
+    // (The demo runs the guard against real USDC and the PocketModule on a Base Sepolia fork.)
+    await assert.rejects(
+      createPocketPaymentGuard({ client: vault, pocket: ref, network: 'eip155:31337' }),
+      /does not answer EIP-3009 authorizationState/,
+    );
     await test.mine({ blocks: 1 });
   });
 });

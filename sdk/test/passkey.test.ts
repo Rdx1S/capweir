@@ -151,11 +151,14 @@ describe('the passkey root key', () => {
       ['16 bytes', authenticator.passkeys[0].prf.slice(0, 16).buffer],
       ['16 bytes from an iframe', foreign(16)],
       ['a plain object', { byteLength: 32 }],
+      ['an object that calls itself an ArrayBuffer', { [Symbol.toStringTag]: 'ArrayBuffer', byteLength: 32, length: 32 }],
+      ['a SharedArrayBuffer', new SharedArrayBuffer(32)],
+      ['32 zero bytes', new ArrayBuffer(32)],
       ['null', null],
     ];
     for (const [label, value] of malformed) {
       authenticator.first = () => value;
-      await rejectsWith(passkeySeed(id, { rpId: RP }), /malformed PRF output|returned no PRF output/).catch((err) =>
+      await rejectsWith(passkeySeed(id, { rpId: RP }), /malformed PRF output|all-zero PRF output|returned no PRF output/).catch((err) =>
         assert.fail(`${label}: ${err}`),
       );
     }
@@ -170,10 +173,48 @@ describe('the passkey root key', () => {
     }
   });
 
-  test('refuses an assertion without user verification', async () => {
+  test('refuses an assertion without user verification, and wipes the PRF output it refuses', async () => {
     const id = await registerPasskey({ rpId: RP, rpName: 'Vault', userName: 'Root key' });
+    let returned = new ArrayBuffer(0);
+    authenticator.first = (passkey) => (returned = passkey.prf.slice().buffer);
     authenticator.flags = UP;
     await rejectsWith(passkeySeed(id, { rpId: RP }), 'the passkey did not verify the user');
+    assert.ok(new Uint8Array(returned).every((byte) => byte === 0), 'wiped');
+    authenticator.flags = UP | UV;
+    authenticator.first = (passkey) => (returned = passkey.prf.slice(0, 16).buffer);
+    await rejectsWith(passkeySeed(id, { rpId: RP }), /malformed PRF output/);
+    assert.ok(new Uint8Array(returned).every((byte) => byte === 0), 'wiped, though too short');
+    authenticator.first = (passkey) => (returned = passkey.prf.slice().buffer);
+    await passkeySeed(id, { rpId: RP });
+    assert.ok(new Uint8Array(returned).every((byte) => byte === 0), 'wiped after use');
+  });
+
+  test('keeps the passkey when key generation fails, and refuses a key the passkey does not hold', async () => {
+    const options = { rpId: RP, rpName: 'Vault', userName: 'Root key' };
+    const failing = { generateKeyPair: async () => Promise.reject(new Error('a worker crashed')) } as unknown as CompactPQSigner;
+    const crashed = await rejectsWith(createPasskeyRootKey(failing, options), 'the root key was not generated: a worker crashed');
+    assert.equal(crashed.credentialId, hex(authenticator.passkeys[0].id), 'kept, for a retry');
+    assert.equal(authenticator.forgotten.length, 0);
+
+    const wrong = {
+      generateKeyPair: async () => ({ publicKey: hex(bytes(32, 1)), secretKey: '0x', cache: '0xcafe' }),
+    } as unknown as CompactPQSigner;
+    await rejectsWith(createPasskeyRootKey(wrong, { ...options, credentialId: crashed.credentialId }), /a key this passkey does not hold/);
+
+    const chatty = {
+      async generateKeyPair(seed: Uint8Array, { onProgress }: { onProgress?: (done: number, total: number) => void } = {}) {
+        onProgress?.(1, 2);
+        return fakeSigner.generateKeyPair(seed);
+      },
+    } as unknown as CompactPQSigner;
+    const key = await createPasskeyRootKey(chatty, {
+      ...options,
+      credentialId: crashed.credentialId,
+      onProgress: () => {
+        throw new Error('the progress bar broke');
+      },
+    });
+    assert.equal(key.credentialId, crashed.credentialId, 'a failing progress callback does not stop key generation');
   });
 
   test('registers only passkeys that can hold the key, and asks the provider to drop the others', async () => {

@@ -100,13 +100,15 @@ async function main(): Promise<void> {
     await keeperTick(keeper, 'no refill due');
     await shop(agent, endpoint, 4);
     await keeperTick(keeper, "nothing due: this window's budget is used up");
-    const guarded = createAgent(keys.agent, await pocketGuard(deployment));
+    const guard = await pocketGuard(deployment);
+    const guarded = createAgent(keys.agent, guard);
     await refusedBeforeSigning(guarded, endpoint);
 
     step(5, `Window 2: the budget resets after ${POCKET_PERIOD}s`);
     await waitForNextWindow(deployment);
     await keeperTick(keeper, 'no refill due');
-    await shop(agent, endpoint, 1);
+    info('this time the agent pays through the pocket guard: checked, signed, held until the chain shows it settled');
+    await shop(guarded, endpoint, 1);
 
     step(6, 'Something looks wrong: the owner pulls the brake with the post-quantum key alone');
     const freeze = await freezeWithPQ(deployment, keys, keeper);
@@ -117,6 +119,7 @@ async function main(): Promise<void> {
     info(`the agent can still spend what is already in its pocket (${usd(await usdcBalance(agent.address))}), no more:`);
     await shop(agent, endpoint, 3);
     await refusedBeforeSigning(guarded, endpoint);
+    info(`the guard holds ${usd(guard.held())} for signed payments: the one it signed in window 2 cleared once the chain showed it settled`);
   } finally {
     await server.close();
   }

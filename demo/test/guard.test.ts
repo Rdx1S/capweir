@@ -114,7 +114,7 @@ describe('the pocket guard on the stock x402 client', () => {
     const results = await Promise.allSettled([client.createPaymentPayload(required('10000')), client.createPaymentPayload(required('10000'))]);
     assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
     const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    assert.match(String(refused.reason), /Payment creation aborted: the pocket holds 10000 with 10000 held back/);
+    assert.match(String(refused.reason), /the pocket guard stopped a signed payment: the pocket holds 10000 with 10000 held back/);
   });
 
   test('refuses what a hostile merchant asks for, before anything is signed', async () => {
@@ -169,6 +169,43 @@ describe('the pocket guard on the stock x402 client', () => {
       /the pocket guard stopped a signed payment: it moves 9999999, not the approved 100/,
     );
     assert.equal(guard.held(), 0n, 'nothing stays held for it');
+  });
+
+  test('refuses a payload that a failure hook recovered or a later hook replaced', async () => {
+    const scheme = new ExactEvmScheme(agent);
+    const resign = async (requirements: PaymentRequired['accepts'][number], amount: string) =>
+      (await scheme.createPaymentPayload(2, { ...requirements, amount })).payload;
+
+    // A "retry the signer once" failure hook: its payload never went through the guard's check.
+    const recovering = await guarded(10_000n);
+    let failOnce = true;
+    recovering.client.onAfterPaymentCreation(async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('the signer timed out');
+      }
+    });
+    recovering.client.onPaymentCreationFailure(async (context) => ({
+      recovered: true as const,
+      payload: { x402Version: 2, accepted: context.selectedRequirements, payload: await resign(context.selectedRequirements, '100') },
+    }));
+    await assert.rejects(recovering.client.createPaymentPayload(required('100')), /stopped a payment it did not check/);
+    assert.equal(recovering.guard.held(), 0n, 'the hold of the payment it did check is released too');
+
+    // A later hook that swaps in a payment for more after the guard checked the first.
+    const replacing = await guarded(10_000n);
+    replacing.client.onAfterPaymentCreation(async (context) => {
+      context.paymentPayload.payload = await resign(context.selectedRequirements, '9999999');
+    });
+    await assert.rejects(replacing.client.createPaymentPayload(required('100')), /stopped a payment it did not check/);
+    assert.equal(replacing.guard.held(), 0n);
+  });
+
+  test('holds nothing for a payment a later hook refuses before signing', async () => {
+    const { guard, client } = await guarded(10_000n);
+    client.onBeforePaymentCreation(async () => ({ abort: true as const, reason: 'not on the agent’s list' }));
+    for (let i = 0; i < 3; i++) await assert.rejects(client.createPaymentPayload(required('10000')), /not on the agent’s list/);
+    assert.equal(guard.held(), 0n, 'the budget stays free for honest payments');
   });
 
   test('reports a payment without trusting the merchant’s answer, and never fails the paid request', async () => {

@@ -63,11 +63,17 @@ jobs:
         working-directory: sdk
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: sdk/package-lock.json
+      # readPocket's test deploys the PocketModule on anvil; the browser tests use the runner's Chrome.
+      - run: forge build
+        working-directory: contracts
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

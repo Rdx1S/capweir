@@ -16,7 +16,7 @@ import {
   registerPasskey,
   unlockPasskeyRootKey,
 } from '../src/passkey.ts';
-import { chromePath, openPage, serveSdk } from './browser.ts';
+import { chromePath, openPage, scaledToCores, serveSdk } from './browser.ts';
 
 const RP = 'vault.example';
 const UP = 0x01;
@@ -306,7 +306,7 @@ describe('the passkey root key', () => {
   });
 });
 
-describe('the passkey root key in Chrome', { skip: chromePath ? false : 'no Chrome found (set CHROME_PATH)', timeout: 300_000 }, () => {
+describe('the passkey root key in Chrome', { skip: chromePath ? false : 'no Chrome found (set CHROME_PATH)', timeout: scaledToCores(300_000) }, () => {
   const page = `<!doctype html><meta charset="utf-8"><title>passkey root key</title>
 <script type="module">
 import { createCompactPQSigner } from '/src/compact/index.ts';

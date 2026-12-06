@@ -16,7 +16,7 @@ import {
   pqOwnerDigest,
 } from '../src/index.ts';
 import { SignerWasm } from '../src/compact/wasm.ts';
-import { chromePath, openPage, serveSdk } from './browser.ts';
+import { chromePath, openPage, scaledToCores, serveSdk } from './browser.ts';
 
 interface Fixture {
   vectors: { publicKey: Hex; message: Hex; signature: Hex; deterministic: boolean }[];
@@ -40,7 +40,7 @@ const ownerDigest = pqOwnerDigest({
   hash: fixture.pqOwner.hash,
 });
 
-describe('the compact signer', { timeout: 600_000 }, () => {
+describe('the compact signer', { timeout: scaledToCores(600_000) }, () => {
   const signer = createCompactPQSigner();
   const [deterministic, hedged] = fixture.vectors;
   let keys: CompactPQKeyPair;

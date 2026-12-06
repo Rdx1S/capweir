@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,7 +26,15 @@ export const chromePath: string | undefined = process.env.SDK_SKIP_BROWSER
   ? undefined
   : (process.env.CHROME_PATH ?? CHROMES.find((path) => existsSync(path)));
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * A time limit for work the signer spreads over every core, given for a 10-core laptop and stretched in proportion on
+ * a machine with fewer cores (a CI runner has two or four). The limit only catches a hang: a slow machine still finishes.
+ */
+export function scaledToCores(ms: number): number {
+  return Math.round(ms * Math.max(1, 10 / availableParallelism()));
+}
+
+const sleep =(ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Serves `page` at /, and the SDK's src/ (types stripped) and wasm/ folders, on http://localhost (WebAuthn takes no IP). */
 export async function serveSdk(page: string): Promise<{ url: string; close(): Promise<void> }> {

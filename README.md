@@ -93,16 +93,17 @@ flowchart LR
     class G,K brake
 ```
 
-> **The rule behind the design: removing power takes one key, adding power takes both.**
+> **The rule behind the design: removing power takes one key; adding power takes both, or one key plus a delay that both
+> can cancel.**
 
 | | What it gives you |
 |---|---|
-| 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A thief must steal both keys; a quantum attacker who derives the ECDSA key still can't touch the vault. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~150k gas to verify. |
+| 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A stolen key can at most start a timelocked migration, which the owner cancels with both keys; a quantum attacker who derives the ECDSA key still can't touch the vault. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~150k gas to verify. |
 | 💧 **Capped pockets**<br><sub>`PocketModule`</sub> | Each agent spends from its own hot wallet, which the vault tops up to `cap` at most once per window. What the pocket already holds counts, so an agent spends at most `cap` per window, and `2 × cap` across a window boundary. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent gets no more than that until a guardian freezes it. |
 | 🛑 **One-key brakes** | Any guardian can freeze every pocket, with an ECDSA key directly or with the post-quantum key through a signed message that any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full threshold, PQ key included. |
 | 🚪 **Escape hatch and backup key**<br><sub>`EscapeHatchModule`</sub> | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. When the PQ key is lost, a backup PQ key kept offline starts a timelocked recovery. The Safe keeps its address, and cancelling either needs both keys. |
 | 👥 **Multisig guard**<br><sub>`PQGuard`</sub> | For treasuries with several ECDSA owners, no Safe transaction passes without the PQOwner's signature. ECDSA owners cannot meet the threshold alone, even if every one of their keys is derived. |
-| ⚡ **One-transaction setup**<br><sub>`VaultSetup`</sub> | The Safe is created with both modules enabled, the escape hatch armed, the backup key named, the guardians registered and, for a multisig, PQGuard installed. |
+| ⚡ **One-transaction setup**<br><sub>`VaultSetup`</sub> | The Safe is created with both modules enabled, the escape hatch armed and the guardians registered, and optionally with a backup key named and, for a multisig, PQGuard installed. |
 | ⚙️ **Keeper**<br><sub>[`keeper/`](keeper/README.md)</sub> | Tops pockets up as their windows reset. It alerts on freezes, migrations, recoveries and budget, owner or module changes, and relays post-quantum signatures after simulating them. It holds a gas key and no authority over funds. |
 | 🧩 **SDK**<br><sub>[`@capweir/sdk`](sdk/README.md)</sub> | SLH-DSA keys and signatures in Node and in browsers (WebAssembly on worker threads), a root key held by a passkey, Safe signature packing, and an x402 signer that refuses any payment the pocket cannot cover. |
 
@@ -246,12 +247,13 @@ two are. [`compat/`](compat/README.md) tests each of them.
 
 ## Measured gas
 
-Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra).
+Foundry, solc 0.8.28, optimizer 200 runs. Signature verification and PQGuard's checks are execution gas; the transfer
+and the refill are whole transactions, with the 21,000 base and the calldata included.
 
 | Operation | SLH-DSA-SHA2-128s | SLH-DSA-SHA2-128-24 (SP 800-230 draft) |
 |---|---|---|
 | Signature verification | ~800k (7,856-byte signature) | ~150k (3,856-byte signature) |
-| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.05M, plus ~8 KB of calldata | ~331k, plus ~4 KB of calldata |
+| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.05M, including ~8 KB of calldata | ~331k, including ~4 KB of calldata |
 | Pocket refill (ERC-20) | ~88k | ~88k |
 | PQGuard's checks per Safe transaction | ~20k | ~20k |
 
@@ -264,8 +266,8 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 - **149 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
 - **100% of the contracts' lines, statements, branches and functions** run under `forge coverage`.
-- **Mutation testing with two tools.** Every change to the contracts that the suites still pass is one that cannot
-  matter.
+- **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
+  was reviewed as equivalent.
 - **Known-answer vectors** from an independent FIPS 205 implementation,
   [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum), and a bit flipped anywhere in a signature
   must make it invalid.
@@ -311,9 +313,9 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   conditions it flips and shifts every comparison (slither-mutate compares no addresses), takes every operand
   out of a chain of `||` or `&&`, and drops every negation; in assembly, where the verifiers do their work, it
   swaps the operations, moves each offset and count by one, and takes out each check.
-  The suites pass after both tools only on changes that cannot matter: `== 0` to `<= 0` or `!= 0` to `> 0` on an
-  unsigned number, a constant made immutable, a narrower type that still holds every value, a check that the lines
-  after it repeat, and in assembly an offset or a size moved within the room the code leaves.
+  Of the changes the two tools make, the suites pass only on ones that cannot matter: `== 0` to `<= 0` or `!= 0` to
+  `> 0` on an unsigned number, a constant made immutable, a narrower type that still holds every value, a check that
+  the lines after it repeat, and in assembly an offset or a size moved within the room the code leaves.
 - The SDK's pocket guard was checked the same way with Stryker. Its tests catch 94% of the changes, and what is
   left is equivalent, a message's text, or caught only by the test that runs on anvil.
 

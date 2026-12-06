@@ -40,9 +40,9 @@ needs both signatures. Security is the stronger of the two keys against each att
 
 | Attacker | Has | Can do |
 |---|---|---|
-| Classical thief | one key | nothing on the Safe; can freeze pockets if that key is a guardian |
+| Classical thief | one key | with the ECDSA key, nothing on the Safe; with the PQ key or the backup, start a timelocked migration or recovery, which the owner cancels with both keys (the keeper alerts); with any guardian key, freeze pockets |
 | Classical thief | both keys | everything (the root is compromised) |
-| Quantum attacker | ECDSA key derived from its public key | nothing on the Safe; can freeze pockets (denial of service only); can drain at most the current pocket balances if agent hot keys are ECDSA |
+| Quantum attacker | ECDSA key derived from its public key | nothing on the Safe; can freeze pockets (denial of service only); if agent hot keys are ECDSA, spend from the pockets like a compromised agent, their balances plus `cap` per new window, until a guardian freezes them |
 | Compromised agent (server breach, prompt injection) | its pocket key | spend the pocket's balance plus `cap` per new window until frozen: up to `2 × cap` at once, then `cap` per period |
 | Compromised keeper | its gas key or its server | stop refills and alerts (liveness only); move nothing beyond what anyone's refill moves |
 
@@ -79,6 +79,8 @@ no refill moves anything. So:
   sends more than `cap` per window and its top-ups land at least a period apart;
 - no span shorter than a period lets more than `2 × cap` leave the pocket;
 - a refill that moves nothing changes no state, so nobody can grief the window.
+
+These bounds hold between configuration changes: `setPocket`, a Safe transaction, starts a fresh window.
 
 Why the budget is a balance and not a signature policy: x402's exact scheme pays with an EIP-3009 authorization. For
 a smart-account payer the token checks it through ERC-1271, which is a `view` call, so a signature policy cannot

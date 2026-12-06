@@ -89,7 +89,7 @@ contract HybridVaultTest is HybridVaultBase {
         bytes memory signatures = _pack(_two(OwnerSig(alice, false, _ecdsa(aliceKey, txHash)), _pqSafeSig(txHash)));
         uint256 before = gasleft();
         assertTrue(_exec(safe, bob, 1 ether, "", signatures));
-        emit log_named_uint("hybrid execTransaction (ECDSA + SLH-DSA), execution gas", before - gasleft());
+        emit log_named_uint("hybrid execTransaction (ECDSA + SLH-DSA), transaction gas", before - gasleft());
         emit log_named_uint("packed signatures, bytes", signatures.length);
         assertEq(bob.balance, 1 ether);
     }

@@ -105,7 +105,7 @@ contract PocketModuleTest is SafeTestBase {
         emit PocketModule.Refilled(address(safe), ID, agent, CAP);
         uint256 before = gasleft();
         assertEq(pockets.refill(address(safe), ID), CAP);
-        emit log_named_uint("pocket refill (ERC-20), execution gas", before - gasleft());
+        emit log_named_uint("pocket refill (ERC-20), transaction gas", before - gasleft());
         assertEq(usdc.balanceOf(agent), CAP);
         assertEq(usdc.balanceOf(address(safe)), 1_000e6 - CAP);
     }

@@ -33,7 +33,7 @@ contract CompactHybridVaultTest is SafeTestBase {
 
         uint256 before = gasleft();
         assertTrue(_exec(safe, bob, 1 ether, "", signatures));
-        emit log_named_uint("hybrid execTransaction (ECDSA + SLH-DSA-SHA2-128-24), execution gas", before - gasleft());
+        emit log_named_uint("hybrid execTransaction (ECDSA + SLH-DSA-SHA2-128-24), transaction gas", before - gasleft());
         emit log_named_uint("packed signatures, bytes", signatures.length);
         assertEq(bob.balance, 1 ether);
 

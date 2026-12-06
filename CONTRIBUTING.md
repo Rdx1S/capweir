@@ -27,7 +27,7 @@ before `forge test`.
 
 ## Checking a change
 
-Run the suites of everything you touched; CI runs them all on every pull request.
+Run the suites of everything you touched; CI runs all of them except compat/ on every pull request.
 
 | Component | Commands |
 |---|---|

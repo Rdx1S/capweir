@@ -165,8 +165,8 @@ prints a BaseScan link, as in the [run above](#live-on-base-sepolia); see [demo/
 Sign for a PQOwner with the compact parameter set. With the key's 16 KiB tree cache, a signature takes about 1 s on a
 10-core laptop with the Rust signer in [`tools/slh-dsa`](tools/slh-dsa/README.md), or about 4 s in a browser or in
 Node with the SDK's WebAssembly signer. That signer runs one worker per core and hashes eight inputs at a time with
-SIMD. Making a key takes 4 s natively or about 16 s in WebAssembly, once. The package is not on npm yet: build it from
-the repository as [`sdk/README.md`](sdk/README.md#install) shows.
+SIMD. Making a key takes 4 s natively or about 16 s in WebAssembly, once. Install it with `npm install @capweir/sdk`, or
+build it from the repository as [`sdk/README.md`](sdk/README.md#install) shows.
 
 ```ts
 import { createCompactPQSigner, pqOwnerDigest } from '@capweir/sdk';

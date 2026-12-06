@@ -19,7 +19,11 @@ Post-quantum root keys for Safe, and budget-aware signing for AI agents. The Typ
 
 ## Install
 
-The package is not on npm yet. Build it from the repository:
+```sh
+npm install @capweir/sdk
+```
+
+Or build it from the repository:
 
 ```sh
 git clone https://github.com/Rdx1S/capweir.git && cd capweir/sdk

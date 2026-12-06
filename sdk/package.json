@@ -1,7 +1,6 @@
 {
   "name": "@capweir/sdk",
   "version": "0.1.0",
-  "private": true,
   "description": "SDK: post-quantum root keys (SLH-DSA, with a WebAssembly signer for the compact set), Safe signature packing and agent pocket helpers",
   "license": "Apache-2.0",
   "keywords": [

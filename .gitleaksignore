@@ -1,0 +1,2 @@
+# A token contract's address in sdk/test/pocket.test.ts, which the generic-api-key rule takes for a key.
+080df29d911686e07457bfb57e2b9eda3366309f:sdk/test/pocket.test.ts:generic-api-key:34

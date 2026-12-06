@@ -38,7 +38,7 @@ import {
 } from '../src/index.ts';
 
 const NETWORK = 'eip155:8453';
-const TOKEN = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' as Address;
+const TOKEN = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' as Address; // a token contract's address, not a secret: gitleaks:allow
 // anvil's third default account: a throwaway key, for local signing only.
 const agentAccount = privateKeyToAccount('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
 const AGENT = agentAccount.address;

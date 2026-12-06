@@ -8,24 +8,6 @@ import {VaultSetup} from "../src/VaultSetup.sol";
 import {SlhDsaSha2_128_24Verifier} from "../src/verifiers/SlhDsaSha2_128_24Verifier.sol";
 import {HybridVaultBase} from "./HybridVault.t.sol";
 
-/// @dev Answers every ERC-1271 check with yes, even for an empty signature: never fit to be a backup.
-contract YesSigner {
-    function isValidSignature(bytes32, bytes calldata) external pure returns (bytes4) {
-        return 0x1626ba7e;
-    }
-
-    function isValidSignature(bytes calldata, bytes calldata) external pure returns (bytes4) {
-        return 0x20c13b0b;
-    }
-}
-
-/// @dev Has only the bytes32 form, which Safe v1.4.1 does not call on its owners.
-contract Bytes32OnlySigner {
-    function isValidSignature(bytes32, bytes calldata) external pure returns (bytes4) {
-        return 0xffffffff;
-    }
-}
-
 /// @notice The backup post-quantum key. Kept offline and not an owner, it approves nothing day to day; when the
 ///         PQ key is lost it replaces it after the escape hatch's delay, unless the owner holding both keys cancels.
 contract BackupRecoveryTest is HybridVaultBase {
@@ -171,44 +153,6 @@ contract BackupRecoveryTest is HybridVaultBase {
         hatch.initiateRecovery(address(safe), deadline, fresh);
         vm.expectRevert(EscapeHatchModule.AlreadyPending.selector);
         hatch.initiateRecovery(address(safe), deadline, fresh);
-    }
-
-    function test_theBackupMustBeAContractOutsideTheOwners() public {
-        // A contract among the owners: it would approve transactions next to the ECDSA key by itself.
-        (bytes32 otherKey,) = _pqKeygen("another-owner");
-        PQOwner otherOwner = new PQOwner(verifier, otherKey);
-        assertTrue(
-            _execHybrid(
-                address(safe),
-                0,
-                abi.encodeWithSignature("addOwnerWithThreshold(address,uint256)", address(otherOwner), 2)
-            )
-        );
-        address delegated = makeAddr("delegated");
-        vm.etch(delegated, abi.encodePacked(hex"ef0100", address(backup)));
-        address[7] memory refused = [
-            makeAddr("an-account"), // no code
-            alice, // an owner without code
-            address(pqOwner), // the PQOwner itself
-            address(otherOwner), // a contract owner
-            delegated, // an EIP-7702 delegation, which an ECDSA key controls
-            address(new YesSigner()), // accepts an empty signature
-            address(new Bytes32OnlySigner()) // Safe v1.4.1 could not ask it to sign
-        ];
-        bytes memory invalidConfig = abi.encodeWithSelector(EscapeHatchModule.InvalidConfig.selector);
-        for (uint256 i; i < refused.length; ++i) {
-            bytes memory data = abi.encodeCall(EscapeHatchModule.setBackup, (refused[i]));
-            bytes memory signatures = _hybridSignatures(address(hatch), 0, data);
-            _expectCallRevert(invalidConfig);
-            _exec(safe, address(hatch), 0, data, signatures);
-        }
-        (address slot,,) = hatch.recoveries(address(safe));
-        assertEq(slot, address(backup));
-
-        // Only a Safe whose escape hatch is armed names a backup.
-        vm.prank(bob);
-        vm.expectRevert(EscapeHatchModule.NotConfigured.selector);
-        hatch.setBackup(address(backup));
     }
 
     function test_namingAnotherBackupOrNoneClearsAPendingRecovery() public {

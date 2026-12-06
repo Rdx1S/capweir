@@ -12,6 +12,7 @@ import {ISafeTransactionGuard, PQGuard} from "../src/PQGuard.sol";
 import {PQOwner} from "../src/PQOwner.sol";
 import {VaultSetup} from "../src/VaultSetup.sol";
 import {SlhDsaSha2_128sVerifier} from "../src/verifiers/SlhDsaSha2_128sVerifier.sol";
+import {FixedSigner} from "./utils/EscapeHatchMocks.sol";
 import {SafeTestBase} from "./utils/SafeTestBase.sol";
 
 /// @dev An escape hatch without the real one's checks: it names whichever owner it is told to.
@@ -178,6 +179,10 @@ contract PQGuardTest is SafeTestBase {
             _requiresPq(address(pqOwner));
             this.guardChecks(signatures);
         }
+        // A contract signature of any other address is not the PQOwner's.
+        bytes memory another = bytes.concat(ecdsa, ecdsa, _entry(uint256(uint160(address(hatch))), 195, 0));
+        _requiresPq(address(pqOwner));
+        this.guardChecks(another);
         // An entry after the first three (the threshold) was not checked by the Safe.
         bytes memory late = bytes.concat(ecdsa, ecdsa, ecdsa, _entry(pq, 260, 0));
         _requiresPq(address(pqOwner));
@@ -192,6 +197,36 @@ contract PQGuardTest is SafeTestBase {
 
     function guardChecks(bytes memory signatures) external {
         _guardChecks(signatures);
+    }
+
+    function test_aContractSignatureOfAnotherOwnerIsNotThePqOwners() public {
+        // One more co-signer that is a contract, as a Safe or a smart account among the owners would be.
+        FixedSigner cosigner = new FixedSigner(0xffffffff);
+        bytes memory cosignature = cosigner.SIGNATURE();
+        bytes memory add = abi.encodeWithSignature("addOwnerWithThreshold(address,uint256)", address(cosigner), 3);
+        assertTrue(_exec(safe, address(safe), 0, add, _sigs(_txHash(safe, address(safe), 0, add), 2, true)));
+        assertTrue(
+            _exec(
+                unguarded, address(unguarded), 0, add, _sigs(_txHash(unguarded, address(unguarded), 0, add), 3, false)
+            )
+        );
+
+        // Two ECDSA keys and that contract: three signatures the Safe takes, one of them a contract's.
+        Safe[2] memory treasuries = [safe, unguarded];
+        bytes[2] memory signatures;
+        for (uint256 i; i < 2; ++i) {
+            bytes32 txHash = _txHash(treasuries[i], bob, 1 ether, "");
+            OwnerSig[] memory sigs = new OwnerSig[](3);
+            sigs[0] = OwnerSig(signers[0], false, _ecdsa(keys[0], txHash));
+            sigs[1] = OwnerSig(signers[1], false, _ecdsa(keys[1], txHash));
+            sigs[2] = OwnerSig(address(cosigner), true, cosignature);
+            signatures[i] = _pack(sigs);
+        }
+        _requiresPq(address(pqOwner));
+        _exec(safe, bob, 1 ether, "", signatures[0]);
+        // Without the guard the same three move the funds: nothing but the guard stood in their way.
+        assertTrue(_exec(unguarded, bob, 1 ether, "", signatures[1]));
+        assertEq(bob.balance, 1 ether);
     }
 
     function test_removingTheGuardNeedsThePqKey() public {
@@ -469,6 +504,15 @@ contract PQGuardTest is SafeTestBase {
         bytes memory repoint = abi.encodeCall(PermissiveHatch.configure, (signers[0], ESCAPE_DELAY));
         bytes memory signatures = _sigs(_txHash(treasury, address(permissive), 0, repoint), 2, true);
         vm.expectRevert(abi.encodeWithSelector(PQGuard.PQOwnerCannotSign.selector, signers[0]));
+        _exec(treasury, address(permissive), 0, repoint, signatures);
+        assertEq(lone.pqOwnerOf(address(treasury)), address(pqOwner));
+
+        // Nor at an owner whose account delegates to code (EIP-7702), the PQOwner's own code even: the account's
+        // ECDSA key decides what that code is.
+        vm.etch(signers[1], abi.encodePacked(hex"ef0100", address(pqOwner)));
+        repoint = abi.encodeCall(PermissiveHatch.configure, (signers[1], ESCAPE_DELAY));
+        signatures = _sigs(_txHash(treasury, address(permissive), 0, repoint), 2, true);
+        vm.expectRevert(abi.encodeWithSelector(PQGuard.PQOwnerCannotSign.selector, signers[1]));
         _exec(treasury, address(permissive), 0, repoint, signatures);
         assertEq(lone.pqOwnerOf(address(treasury)), address(pqOwner));
     }

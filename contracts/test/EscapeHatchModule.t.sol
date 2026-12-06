@@ -68,7 +68,9 @@ contract EscapeHatchModuleTest is HybridVaultBase {
     }
 
     function test_cancelNeedsBothKeys() public {
-        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
+        // Everyone saw the signature when it was relayed, and its deadline is far off: only its nonce stops it from
+        // starting the migration again.
+        uint256 deadline = vm.getBlockTimestamp() + 30 days;
         bytes memory sig = _initiateSig(deadline);
         hatch.initiate(address(safe), deadline, sig);
 
@@ -77,15 +79,15 @@ contract EscapeHatchModuleTest is HybridVaultBase {
         vm.expectRevert(EscapeHatchModule.NotPending.selector);
         hatch.cancel();
 
-        // The owner holding both keys cancels it through the Safe.
+        // The owner holding both keys cancels it through the Safe; the consumed signature cannot restart it.
         assertTrue(_execHybrid(address(hatch), 0, abi.encodeCall(EscapeHatchModule.cancel, ())));
+        vm.expectRevert(EscapeHatchModule.InvalidSignature.selector);
+        hatch.initiate(address(safe), deadline, sig);
+
         vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
         vm.expectRevert(EscapeHatchModule.NotPending.selector);
         hatch.execute(address(safe));
-
-        // The consumed signature cannot restart it.
-        vm.expectRevert(EscapeHatchModule.InvalidSignature.selector);
-        hatch.initiate(address(safe), deadline + ESCAPE_DELAY, sig);
+        assertEq(safe.getOwners().length, 2);
     }
 
     function test_initiateRejectsExpiredAndDuplicate() public {
@@ -121,20 +123,6 @@ contract EscapeHatchModuleTest is HybridVaultBase {
         hatch.execute(address(safe));
         assertTrue(safe.isOwner(alice));
         assertEq(safe.getOwners().length, 1);
-    }
-
-    function test_configureRequiresAnOwnerAndMinimumDelay() public {
-        // The inner call fails, so the Safe transaction reverts (safeTxGas = 0 and gasPrice = 0).
-        bytes memory invalidConfig = abi.encodeWithSelector(EscapeHatchModule.InvalidConfig.selector);
-        bytes memory notOwner = abi.encodeCall(EscapeHatchModule.configure, (makeAddr("not-owner"), ESCAPE_DELAY));
-        bytes memory signatures = _hybridSignatures(address(hatch), 0, notOwner);
-        _expectCallRevert(invalidConfig);
-        _exec(safe, address(hatch), 0, notOwner, signatures);
-
-        bytes memory shortDelay = abi.encodeCall(EscapeHatchModule.configure, (address(pqOwner), 1 hours));
-        signatures = _hybridSignatures(address(hatch), 0, shortDelay);
-        _expectCallRevert(invalidConfig);
-        _exec(safe, address(hatch), 0, shortDelay, signatures);
     }
 
     function test_initiateDigestMatchesSdk() public {

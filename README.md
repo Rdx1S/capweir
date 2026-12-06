@@ -100,7 +100,7 @@ contracts/                  Foundry project
   src/PQGuard.sol           keeps the PQ signature mandatory in multisigs with several ECDSA owners
   src/VaultSetup.sol        one-transaction vault configuration (delegatecalled by Safe.setup)
   test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures
-  scripts/                  the suite on Safe v1.5.0; mutation testing of one contract
+  scripts/                  the suite on Safe v1.5.0; mutation testing of one contract, with two tools
 sdk/                        TypeScript SDK (viem + noble-post-quantum)
   src/pq.ts                 key generation, signing, PQOwner digests
   src/compact/              the compact set in WebAssembly, spread over Web Workers or worker threads
@@ -158,15 +158,20 @@ git clone --recursive <repo-url> capweir && cd capweir
 
 ## How the tests are checked
 
-- Coverage (`forge coverage`): the tests call every function of the contracts and run every line. The branches
-  no test takes are the verifiers' checks that a call to the SHA-256 precompile succeeded, and two that fail
-  only if a Safe refuses to change its own owners.
-- Mutation testing: [`contracts/scripts/mutation-test.sh`](contracts/scripts/mutation-test.sh) changes a contract
-  a line at a time (a revert in place of a statement, a statement removed, an operator swapped) and reruns its
-  suites on each change. For PocketModule, PQGuard, PQOwner and VaultSetup the only changes the suites still pass
-  are ones that cannot matter, such as `== 0` to `<= 0` on a length or a constant made immutable. The SDK's
-  pocket guard was checked the same way with Stryker: its tests catch 94% of the changes, and what is left is
-  equivalent, a message's text, or caught only by the test that runs on anvil.
+- Coverage (`forge coverage`): the tests run every line, statement and branch of the contracts.
+- Mutation testing: two scripts change a contract a little at a time and rerun its suites on each change. A change
+  the suites still pass is behaviour that no test pins.
+  [`mutation-test.sh`](contracts/scripts/mutation-test.sh) runs slither-mutate: a revert in place of a statement,
+  a statement removed, an operator or a type swapped.
+  [`mutate-operators.mts`](contracts/scripts/mutate-operators.mts) covers what that tool leaves out. In
+  conditions it flips and shifts every comparison (slither-mutate compares no addresses), takes every operand
+  out of a chain of `||` or `&&`, and drops every negation; in assembly, where the verifiers do their work, it
+  swaps the operations, moves each offset and count by one, and takes out each check.
+  What the suites still pass after both are changes that cannot matter: `== 0` to `<= 0` on a length, a constant
+  made immutable, a narrower type that still holds every value, a check that the lines after it repeat, and in
+  assembly an offset or a size moved within the room the code leaves.
+- The SDK's pocket guard was checked the same way with Stryker: its tests catch 94% of the changes, and what is
+  left is equivalent, a message's text, or caught only by the test that runs on anvil.
 
 ## Roadmap
 

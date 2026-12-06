@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
 import {SlhDsaSha2_128sVerifier} from "../src/verifiers/SlhDsaSha2_128sVerifier.sol";
+import {HashFailures} from "./utils/HashFailures.sol";
 
 /// @notice Known-answer tests against signatures from an independent FIPS 205 implementation
 ///         (noble-post-quantum, see test/fixtures and sdk/scripts/gen-fixtures.ts).
-contract SlhDsaSha2_128sVerifierTest is Test {
+contract SlhDsaSha2_128sVerifierTest is HashFailures {
     uint256 internal constant VECTORS = 4;
     uint256 internal constant SIG_BYTES = 7856;
 
@@ -77,6 +77,18 @@ contract SlhDsaSha2_128sVerifierTest is Test {
             tampered[offsets[i]] = tampered[offsets[i]] ^ 0x80;
             assertFalse(verifier.verify(pk, message, tampered), string.concat("offset ", vm.toString(offsets[i])));
         }
+    }
+
+    function test_stopsWhicheverOfItsHashesFails() public {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(1);
+        // The first of the seven layers is done within 750 hashes: 185 for the digest and FORS, at most 35 chains of
+        // 15 steps, 10 more. By then each kind of hash has been asked for. The layers above run the same code, and
+        // failing every hash of all seven would take most of the gas a test is given.
+        bytes memory verification = abi.encodeCall(verifier.verify, (pk, message, sig));
+        uint256 hashes = _failEachHash(address(verifier), verification, 750);
+        // Before any step of a WOTS+ chain: 2 for the message digest, 14 FORS trees of 13, their root, and for each
+        // of the 7 layers a WOTS+ key and 9 up its tree.
+        assertGt(hashes, 255);
     }
 
     function test_gas_verify() public {

@@ -23,12 +23,15 @@ contract ReturnFalseToken is ERC20ReturnFalseMock {
     constructor() ERC20("ReturnFalse", "RF") {}
 }
 
-/// @dev A token whose transfer moves nothing and answers with `size` bytes, the first word 1 (true).
+/// @dev A token whose transfer moves nothing and answers with `size` bytes, the first word 1 (true); when `fails`,
+///      it reverts with those bytes instead.
 contract OddAnswerToken {
     uint256 internal immutable _size;
+    bool internal immutable _fails;
 
-    constructor(uint256 size) {
+    constructor(uint256 size, bool fails) {
         _size = size;
+        _fails = fails;
     }
 
     function balanceOf(address) external pure returns (uint256) {
@@ -37,14 +40,15 @@ contract OddAnswerToken {
 
     function transfer(address, uint256) external view {
         uint256 size = _size;
+        bool fails = _fails;
         assembly ("memory-safe") {
             let answer := mload(0x40)
             mstore(answer, 1)
             mstore(add(answer, 0x20), 0)
             // The last `size` bytes of the word when shorter than one, so that a single byte is 0x01.
-            switch lt(size, 32)
-            case 1 { return(add(answer, sub(32, size)), size) }
-            default { return(answer, size) }
+            if lt(size, 32) { answer := add(answer, sub(32, size)) }
+            if fails { revert(answer, size) }
+            return(answer, size)
         }
     }
 }
@@ -234,16 +238,25 @@ contract PocketModuleTest is SafeTestBase {
         // "True" in one byte or in two words is not an ERC-20 answer; only nothing at all, or one word, is taken.
         uint256[3] memory sizes = [uint256(1), 31, 64];
         for (uint256 i; i < sizes.length; ++i) {
-            OddAnswerToken token = new OddAnswerToken(sizes[i]);
+            OddAnswerToken token = new OddAnswerToken(sizes[i], false);
             bytes32 id = keccak256(abi.encode("odd-answer", sizes[i]));
             _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (id, agent, address(token), 5e6, DAY)));
             vm.expectRevert(PocketModule.TransferFailed.selector);
             pockets.refill(address(safe), id);
         }
         // The same token answering one word of true is accepted.
-        OddAnswerToken plain = new OddAnswerToken(32);
+        OddAnswerToken plain = new OddAnswerToken(32, false);
         _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(plain), 5e6, DAY)));
         assertEq(pockets.refill(address(safe), ID), 5e6);
+    }
+
+    function test_refill_aTransferThatFailsDoesNotCountWhateverItsDataSays() public {
+        // The transfer reverts, and its revert data is the one word of true that a transfer answers with.
+        OddAnswerToken token = new OddAnswerToken(32, true);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(token), 5e6, DAY)));
+        vm.expectRevert(PocketModule.TransferFailed.selector);
+        pockets.refill(address(safe), ID);
+        assertEq(pockets.getPocket(address(safe), ID).toppedUp, 0);
     }
 
     function test_refill_unknownPocketReverts() public {
@@ -410,10 +423,26 @@ contract PocketModuleTest is SafeTestBase {
         pockets.freezePocket(address(safe), ID);
         vm.expectRevert(PocketModule.Frozen.selector);
         pockets.refill(address(safe), ID);
+        assertEq(pockets.refillable(address(safe), ID), 0, "nothing is due to a frozen pocket");
 
         vm.prank(makeAddr("stranger"));
         vm.expectRevert(PocketModule.NotAuthorized.selector);
         pockets.freezePocket(address(safe), ID);
+    }
+
+    function test_theSafeItselfFreezesOnePocketOrAll() public {
+        // It is no guardian of its own: the full threshold needs nobody's leave to stop its agents.
+        assertFalse(pockets.isGuardian(address(safe), address(safe)));
+        vm.expectEmit(address(pockets));
+        emit PocketModule.PocketFrozen(address(safe), ID, address(safe));
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.freezePocket, (address(safe), ID)));
+        assertTrue(pockets.getPocket(address(safe), ID).frozen);
+        assertFalse(pockets.safeFrozen(address(safe)));
+
+        vm.expectEmit(address(pockets));
+        emit PocketModule.SafeFrozen(address(safe), address(safe));
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.freeze, (address(safe))));
+        assertTrue(pockets.safeFrozen(address(safe)));
     }
 
     function test_freezePocket_unknownPocketReverts() public {

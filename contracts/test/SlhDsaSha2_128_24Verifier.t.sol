@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
 import {PQOwner} from "../src/PQOwner.sol";
 import {SlhDsaSha2_128_24Verifier} from "../src/verifiers/SlhDsaSha2_128_24Verifier.sol";
+import {HashFailures} from "./utils/HashFailures.sol";
 
 /// @notice Known-answer tests for the SP 800-230 (draft) parameter set. noble-post-quantum supports only w = 16, so the
 ///         vectors come from tools/slh-dsa, which sdk/scripts/gen-fixtures-128-24.ts first checks byte for byte
 ///         against noble on SLH-DSA-SHA2-128s.
-contract SlhDsaSha2_128_24VerifierTest is Test {
+contract SlhDsaSha2_128_24VerifierTest is HashFailures {
     uint256 internal constant VECTORS = 4;
     uint256 internal constant SIG_BYTES = 3856;
 
@@ -100,6 +100,15 @@ contract SlhDsaSha2_128_24VerifierTest is Test {
         PQOwner owner = PQOwner(at);
         assertEq(owner.isValidSignature(hash, sig), bytes4(0x1626ba7e));
         assertEq(owner.isValidSignature(hash ^ bytes32(uint256(1)), sig), bytes4(0xffffffff));
+    }
+
+    function test_stopsWhicheverOfItsHashesFails() public {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(1);
+        bytes memory verification = abi.encodeCall(verifier.verify, (pk, message, sig));
+        uint256 hashes = _failEachHash(address(verifier), verification, type(uint256).max);
+        // Before any step of a WOTS+ chain: 2 for the message digest, 6 FORS trees of 25, their root, one for the
+        // WOTS+ key and 22 up the tree.
+        assertGt(hashes, 176);
     }
 
     function test_gas_verify() public {

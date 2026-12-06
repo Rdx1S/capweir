@@ -128,7 +128,7 @@ async function main(): Promise<void> {
   const paid = (await usdcBalance(keys.merchant)) - merchantBefore;
   ok(`the agent paid ${usd(paid)} for data with a stock x402 client`);
   ok(`the vault's exposure was capped at ${usd(POCKET_CAP)} per window; it stays frozen until both keys agree`);
-  ok('every grant of authority needed the post-quantum key: an ECDSA key alone, even one derived by a quantum computer, moves nothing');
+  ok("every grant of authority needed the post-quantum key: an ECDSA key alone, even one derived by a quantum computer, can't touch the vault");
   info(`vault balance: ${usd(await usdcBalance(deployment.safe))} USDC`);
 }
 

@@ -68,8 +68,8 @@ contract PocketModuleTest is SafeTestBase {
     bytes32 internal constant ID = keccak256("research-agent");
     uint96 internal constant CAP = 100e6;
     uint32 internal constant DAY = 1 days;
-    /// A date like a real chain's, where a pocket's first top-up opens its first window. A test left at Foundry's
-    /// timestamp 1 runs inside a window that began at 0, and the pocket never has to open one.
+    /// A date like a real chain's, for tests that follow windows. A window start of 0 means no top-up yet, so a
+    /// pocket's first top-up opens its first window at any timestamp, Foundry's default of 1 included.
     uint256 internal constant A_REAL_DATE = 1_800_000_000;
 
     function setUp() public {
@@ -122,31 +122,32 @@ contract PocketModuleTest is SafeTestBase {
         assertEq(usdc.balanceOf(agent), CAP);
     }
 
-    function test_refill_partialTopUpsShareTheWindow() public {
+    function test_refill_aBalanceCarriedIntoTheWindowCountsAgainstIt() public {
+        vm.warp(A_REAL_DATE);
         usdc.mint(agent, 40e6); // the agent already holds funds from elsewhere
-        assertEq(pockets.refill(address(safe), ID), 60e6);
+        assertEq(pockets.refill(address(safe), ID), 60e6, "topped up to the cap");
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, A_REAL_DATE, "the top-up opened a window");
         _spend(50e6);
-        // min(cap - balance = 50, cap - toppedUp = 40)
-        assertEq(pockets.refill(address(safe), ID), 40e6);
-        assertEq(usdc.balanceOf(agent), 90e6);
-        assertEq(pockets.getPocket(address(safe), ID).toppedUp, CAP);
+        assertEq(pockets.refillable(address(safe), ID), 0);
+        assertEq(pockets.refill(address(safe), ID), 0, "nothing more until the next window");
+        assertEq(usdc.balanceOf(agent), 50e6);
     }
 
-    function test_refill_laterTopUpsDoNotMoveTheWindow() public {
+    function test_refill_laterRefillsDoNotMoveTheWindow() public {
         vm.warp(A_REAL_DATE);
         usdc.mint(agent, 40e6);
         assertEq(pockets.refill(address(safe), ID), 60e6);
         _spend(50e6);
-        // Six hours on, the rest of this window's budget: the window still counts from its first top-up.
+        // Six hours on, a refill moves nothing, and the window still counts from its first top-up.
         vm.warp(A_REAL_DATE + 6 hours);
-        assertEq(pockets.refill(address(safe), ID), 40e6);
+        assertEq(pockets.refill(address(safe), ID), 0);
         assertEq(pockets.getPocket(address(safe), ID).windowStart, A_REAL_DATE);
-        assertEq(pockets.getPocket(address(safe), ID).toppedUp, CAP);
-        _spend(90e6);
+        _spend(50e6);
         vm.warp(A_REAL_DATE + DAY - 1);
         assertEq(pockets.refill(address(safe), ID), 0);
         vm.warp(A_REAL_DATE + DAY);
         assertEq(pockets.refill(address(safe), ID), CAP);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, A_REAL_DATE + DAY);
     }
 
     function test_refill_anAgentHoldingMoreThanTheCapGetsNothing() public {
@@ -256,7 +257,6 @@ contract PocketModuleTest is SafeTestBase {
         _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(token), 5e6, DAY)));
         vm.expectRevert(PocketModule.TransferFailed.selector);
         pockets.refill(address(safe), ID);
-        assertEq(pockets.getPocket(address(safe), ID).toppedUp, 0);
     }
 
     function test_refill_unknownPocketReverts() public {
@@ -316,7 +316,6 @@ contract PocketModuleTest is SafeTestBase {
         vm.expectEmit(address(pockets));
         emit PocketModule.PocketSet(address(safe), ID, agent, address(usdc), CAP, DAY);
         _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(usdc), CAP, DAY)));
-        assertEq(pockets.getPocket(address(safe), ID).toppedUp, 0);
         assertEq(pockets.getPocket(address(safe), ID).windowStart, 0);
         assertEq(pockets.refill(address(safe), ID), CAP);
         assertEq(pockets.getPocket(address(safe), ID).windowStart, reset);
@@ -394,6 +393,62 @@ contract PocketModuleTest is SafeTestBase {
             assertLe(balance, CAP);
             if (balance > 0) _spend(bound(spends[i], 0, balance));
             vm.warp(vm.getBlockTimestamp() + bound(waits[i], 0, 20 hours));
+        }
+    }
+
+    /// @dev A pocket that enters a window nearly full leaves almost all of that window's allowance unused. Were the
+    ///      balance it carried in not counted, a compromised agent could spend that balance, the rest of the
+    ///      allowance and the next window's top-up within one second: nearly three caps.
+    function test_refill_aBurstAroundAWindowBoundaryIsAtMostTwoCaps() public {
+        vm.warp(A_REAL_DATE);
+        pockets.refill(address(safe), ID);
+        _spend(1);
+        vm.warp(A_REAL_DATE + DAY);
+        assertEq(pockets.refill(address(safe), ID), 1, "the next window opens with the pocket nearly full");
+
+        // Compromised one second before that window ends: it spends what it holds, then asks for more.
+        uint256 merchantBefore = usdc.balanceOf(merchant);
+        vm.warp(A_REAL_DATE + 2 * DAY - 1);
+        _spend(CAP);
+        assertEq(pockets.refill(address(safe), ID), 0, "the balance it carried in used this window's allowance");
+        vm.warp(A_REAL_DATE + 2 * DAY);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+        _spend(CAP);
+        assertEq(usdc.balanceOf(merchant) - merchantBefore, 2 * uint256(CAP));
+    }
+
+    /// @dev What an agent can spend in a window is the balance it carried in plus the window's top-ups, and that
+    ///      never exceeds `cap`. So top-ups land at least a period apart, and no span shorter than a period lets
+    ///      more than two caps leave the pocket.
+    function testFuzz_anAgentSpendsAtMostTheCapPerWindow(uint256[12] memory spends, uint256[12] memory waits) public {
+        vm.warp(A_REAL_DATE);
+        usdc.mint(address(safe), 1_000e6); // enough for a top-up in every window these waits can reach
+        usdc.mint(agent, bound(waits[0], 0, CAP)); // it may start with funds from elsewhere
+        uint256 windowStart;
+        uint256 spendable; // the balance carried into the current window, plus its top-ups
+        uint256[12] memory spentAt;
+        uint256[12] memory spent;
+        for (uint256 i; i < spends.length; ++i) {
+            uint256 carried = usdc.balanceOf(agent);
+            uint256 amount = pockets.refill(address(safe), ID);
+            if (amount > 0) {
+                uint256 nowIs = vm.getBlockTimestamp();
+                if (windowStart == 0 || nowIs >= windowStart + DAY) (windowStart, spendable) = (nowIs, carried);
+                spendable += amount;
+                assertLe(spendable, CAP, "carried balance plus top-ups within one window");
+            }
+            uint256 balance = usdc.balanceOf(agent);
+            assertLe(balance, CAP);
+            (spentAt[i], spent[i]) = (vm.getBlockTimestamp(), bound(spends[i], 0, balance));
+            if (spent[i] > 0) _spend(spent[i]);
+            vm.warp(vm.getBlockTimestamp() + bound(waits[i], 0, 20 hours));
+        }
+        for (uint256 i; i < spends.length; ++i) {
+            uint256 total;
+            for (uint256 j = i; j < spends.length && spentAt[j] < spentAt[i] + DAY; ++j) {
+                total += spent[j];
+            }
+            assertLe(total, 2 * uint256(CAP), "spent within one period");
         }
     }
 

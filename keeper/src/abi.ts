@@ -15,7 +15,7 @@ import {
 // build. test/abi.test.ts checks every item against the compiled artifacts.
 
 export const pocketModuleAbi = parseAbi([
-  'struct Pocket { address agent; uint96 cap; address token; uint32 period; uint64 windowStart; uint96 toppedUp; bool frozen; }',
+  'struct Pocket { address agent; uint96 cap; address token; uint32 period; uint64 windowStart; bool frozen; }',
   'function getPocket(address safe, bytes32 id) view returns (Pocket)',
   'function refillable(address safe, bytes32 id) view returns (uint256 amount)',
   'function refill(address safe, bytes32 id) returns (uint256 amount)',

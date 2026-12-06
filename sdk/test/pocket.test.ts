@@ -101,7 +101,6 @@ function fakePocket(state: PocketFake) {
           token: state.token ?? TOKEN,
           period: 15,
           windowStart: state.windowStart ?? now - 5n,
-          toppedUp: 30_000n,
           frozen: state.frozen ?? false,
         };
       }
@@ -769,7 +768,7 @@ describe('the pocket payment guard', () => {
       getBlock: async () => ({ number: 1n, timestamp: 1n }),
       readContract: async ({ functionName }) =>
         functionName === 'getPocket'
-          ? { agent, cap: 0n, token, period: 0, windowStart: 0n, toppedUp: 0n, frozen: false }
+          ? { agent, cap: 0n, token, period: 0, windowStart: 0n, frozen: false }
           : functionName === 'safeFrozen'
             ? false
             : 0n,

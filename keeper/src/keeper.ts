@@ -75,7 +75,6 @@ export interface PocketView extends PocketConfig {
   token: Address;
   period: number;
   windowStart: number;
-  toppedUp: bigint;
   frozen: boolean;
   /** Undefined, with `error` set, when the pocket's token cannot be read (paused, or not a token at all). */
   refillable?: bigint;
@@ -919,7 +918,6 @@ export class Keeper {
       token: p.token,
       period: p.period,
       windowStart: Number(p.windowStart),
-      toppedUp: p.toppedUp,
       frozen: p.frozen,
     };
     if (p.agent === zeroAddress) return { ...view, refillable: 0n, balance: 0n };

@@ -74,7 +74,7 @@ export async function statusReport(keeper: Keeper, snapshot: Snapshot): Promise<
         pocket.windowStart === 0
           ? 'no window yet'
           : end > snapshot.time
-            ? `${tokenAmount(pocket.toppedUp, token)} topped up this window, which resets in ${duration(end - snapshot.time)}`
+            ? `topped up for this window, which ends in ${duration(end - snapshot.time)}`
             : 'window over: the next refill opens a new one';
       lines.push(`  pocket ${pocket.label}${pocket.frozen ? ' (FROZEN)' : ''}${pocket.configured ? '' : ' (discovered)'}`);
       lines.push(

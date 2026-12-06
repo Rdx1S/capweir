@@ -70,11 +70,14 @@ PQ key, and the keeper keeps warning about any it finds.
 
 ### PocketModule
 
-A pocket is `(agent, token, cap, period)`. `refill` is permissionless and moves
-`min(cap - pocketBalance, cap - toppedUpThisWindow)`, so:
+A pocket is `(agent, token, cap, period)`. `refill` is permissionless and tops the pocket up to `cap`, moving
+`cap - pocketBalance`, at most once per window: a window opens with a top-up and lasts `period`, and until it ends
+no refill moves anything. So:
 
 - the pocket never holds more than `cap` after a refill;
-- the Safe never sends more than `cap` per window;
+- the agent can spend at most `cap` per window, the balance it carried in and the top-up together, so the Safe never
+  sends more than `cap` per window and its top-ups land at least a period apart;
+- no span shorter than a period lets more than `2 × cap` leave the pocket;
 - a refill that moves nothing changes no state, so nobody can grief the window.
 
 Why the budget is a balance and not a signature policy: x402's exact scheme pays with an EIP-3009 authorization. For
@@ -206,6 +209,9 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   spend, and a token bucket alone would not remove it (a full pocket plus a full bucket is still `2 × cap`). What
   shrinks it is a shorter period with a proportionally smaller cap: an hourly cap of 1/24 of the daily budget
   limits the burst to 1/12 of a day's budget. The keeper's refills at each window boundary make that practical.
+  The balance a pocket carries into a window counts against that window's allowance: counting top-ups alone, a
+  pocket that entered a window full could also take the rest of that window's allowance, nearly `3 × cap` around
+  one boundary.
 - **Hot keys are classical.** Agent pocket keys are ordinary keys; the loss is bounded by the pocket, not prevented.
 - **L2 posture.** On an L2 the vault is only as post-quantum as the L2's proof system and admin keys.
 - **Signer ergonomics.** SLH-DSA-SHA2-128s signing takes about a second in JavaScript and signatures are 7.9 KB.

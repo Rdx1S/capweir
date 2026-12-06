@@ -98,7 +98,7 @@ flowchart LR
 | | What it gives you |
 |---|---|
 | 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A thief must steal both keys; a quantum attacker who derives the ECDSA key still moves nothing. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~150k gas to verify. |
-| 💧 **Capped pockets**<br><sub>`PocketModule`</sub> | Each agent spends from its own hot wallet. The vault tops it up to at most `cap`, by at most `cap` per window. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent loses at most its pocket. |
+| 💧 **Capped pockets**<br><sub>`PocketModule`</sub> | Each agent spends from its own hot wallet, which the vault tops up to `cap` at most once per window. What the pocket already holds counts, so an agent spends at most `cap` per window, and `2 × cap` across a window boundary. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent gets no more than that until a guardian freezes it. |
 | 🛑 **One-key brakes** | Any guardian can freeze every pocket, with an ECDSA key directly or with the post-quantum key through a signed message that any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full threshold, PQ key included. |
 | 🚪 **Escape hatch and backup key**<br><sub>`EscapeHatchModule`</sub> | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. When the PQ key is lost, a backup PQ key kept offline starts a timelocked recovery. The Safe keeps its address, and cancelling either needs both keys. |
 | 👥 **Multisig guard**<br><sub>`PQGuard`</sub> | For treasuries with several ECDSA owners, no Safe transaction passes without the PQOwner's signature. ECDSA owners cannot meet the threshold alone, even if every one of their keys is derived. |
@@ -115,19 +115,19 @@ settling the payments. Every step is a transaction on BaseScan:
 
 | Step | What happened on-chain | BaseScan |
 |---|---|---|
-| **Vault** | A Safe owned by an ECDSA key and a PQOwner (SLH-DSA-SHA2-128s), threshold 2, funded with $0.50 of test USDC. | [vault](https://sepolia.basescan.org/address/0xD3d93bb975198eacC689025bd6Da8d70b6B066b7) · [funding](https://sepolia.basescan.org/tx/0x2cb40e6fbd43748a1145194f96f3d6986a879f743636d3d36c40971cdf45fee6) |
-| **Pocket** | Both keys give the agent at most $0.03 per 60 s window. The 7,856-byte SLH-DSA signature is checked on-chain: 1.11M gas, calldata included. | [grant](https://sepolia.basescan.org/tx/0x54196ab58c1001f3351d0cd080ec0aa5eb986fab58203dafb83dc4f63f332fe3) · [agent pocket](https://sepolia.basescan.org/address/0x507cE3E5263730E3F24135188E52e115CE246b68) |
-| **Window 1** | The keeper tops the pocket up, and the agent buys market data over x402, $0.01 a call, until the budget runs out. | [refill](https://sepolia.basescan.org/tx/0x036c64eab34286c90effea7ba33a1ff36dcbff34f2049c90171dcbe36d9c0386) · payments [1](https://sepolia.basescan.org/tx/0x85ac3645fc99afdb9225c3ba4d3ecafc310c96e77073a722a9d9fd5a0f17bca0) [2](https://sepolia.basescan.org/tx/0xbd49670efea4be42d878cdcaee379368960ba3c875ae0fb92c07fe54f5fc8a2c) [3](https://sepolia.basescan.org/tx/0x3e5117e62446a4d176d7e47b2ec04b4e28a4e7bfe7d4796f9009eb2ed2636bff) |
-| **Window 2** | The budget resets, and the agent pays through the SDK's pocket guard. | [refill](https://sepolia.basescan.org/tx/0xd9d8bfa862ad524e3e1ae8ec0684a9341712e4b4f8f8a63d4f2b2c537328945e) · [payment](https://sepolia.basescan.org/tx/0xcc5eb3542faac21648bb6ce2c7962d8fd8b90a34b2ee55f2dd1ba774e6a766a4) |
-| **Brake** | The owner freezes every pocket with the post-quantum key alone, and the keeper relays the signed message: 970k gas. | [freeze](https://sepolia.basescan.org/tx/0x4b5b5ad389ab7663f42fe55ef05b38615760dca74926f3b612c836f263ee6dc5) |
-| **Frozen** | The agent spends the $0.02 left in its pocket and nothing more. A refill reverts with `Frozen()`. | payments [1](https://sepolia.basescan.org/tx/0x4f4279338de9aff9a300bbb6ac44e6fd3e1d5fe86ee57fdd61b822fe41280b20) [2](https://sepolia.basescan.org/tx/0x1d6a869629cc73c3edcbd1bbd09fc49813875e2d4a4e22e709153223148498c2) |
+| **Vault** | A Safe owned by an ECDSA key and a PQOwner (SLH-DSA-SHA2-128s), threshold 2, funded with $0.50 of test USDC. | [vault](https://sepolia.basescan.org/address/0x6D57B1B79d7c7e1f1933be6f6c6b7d7407769E12) · [funding](https://sepolia.basescan.org/tx/0xe2bee39798ad544e05cfd546ef3db8be6efa0873df1bc03370bd01af6c92f999) |
+| **Pocket** | Both keys give the agent at most $0.03 per 60 s window. The 7,856-byte SLH-DSA signature is checked on-chain: 1.15M gas, calldata included. | [grant](https://sepolia.basescan.org/tx/0xfe14314fbe38de000f0c0703c18d16a5f08aa962a7ea107a469a56a3901ae9bb) · [agent pocket](https://sepolia.basescan.org/address/0x507cE3E5263730E3F24135188E52e115CE246b68) |
+| **Window 1** | The keeper tops the pocket up, and the agent buys market data over x402, $0.01 a call, until the budget runs out. | [refill](https://sepolia.basescan.org/tx/0x3f74a474a0486f4f4374ad81419449d0709f5126551af3780b014f7d907efcea) · payments [1](https://sepolia.basescan.org/tx/0xa08e818df5e2ff4720d32c3a88b3e87601d729aca846f658ce740de25126cd92) [2](https://sepolia.basescan.org/tx/0x3e64dfa41ca4d74ed93e113384a1bb2f8773bb766a30a936188eacf8afa0e9ac) [3](https://sepolia.basescan.org/tx/0x05292395f71530ce6eab271db367420b6c5a5ce987e1e31c27385d6dc66feb1d) |
+| **Window 2** | The budget resets, and the agent pays through the SDK's pocket guard. | [refill](https://sepolia.basescan.org/tx/0xb07d9ab2081a81add4b186297c4a818fe6a4f39b89d047efd21b8a6816829a4f) · [payment](https://sepolia.basescan.org/tx/0xd5faa7b2f6e4953036978163a839ef695389696651f18f75a054f59ace6aee07) |
+| **Brake** | The owner freezes every pocket with the post-quantum key alone, and the keeper relays the signed message: 952k gas. | [freeze](https://sepolia.basescan.org/tx/0xe25c2be84d6ff3c6ac732886dbe62ba775dff158d9059551f8d8a3f0c1ededa8) |
+| **Frozen** | The agent spends the $0.02 left in its pocket and nothing more. A refill reverts with `Frozen()`. | payments [1](https://sepolia.basescan.org/tx/0x286e1afb6985371d667194660a44149de87dec1f901f30c614382b1b5c00b60e) [2](https://sepolia.basescan.org/tx/0xffc475db8c4766e8914f6341c2c075af63d2856e4aa7ee6edd25e36683fa3ab2) |
 
 The agent paid $0.06 in all. The vault keeps the other $0.44, frozen until both keys agree. Contracts:
-[PQOwner](https://sepolia.basescan.org/address/0xc2D5716A0831a9b1d96EBeA6Ddc2f9484dDbd6c4) ·
-[SLH-DSA verifier](https://sepolia.basescan.org/address/0x3fce16cb293bf1d7fba85543ef5486edd3bc918b) ·
-[PocketModule](https://sepolia.basescan.org/address/0x9586a02035039733aa7c50821f42fa38b0b38125) ·
-[EscapeHatchModule](https://sepolia.basescan.org/address/0xa1ff2018f33b44e60070dcc7f4198506efac3d3e) ·
-[VaultSetup](https://sepolia.basescan.org/address/0xd737b4f771f0bb050a9fd789fdeb3b7f18a0d32d).
+[PQOwner](https://sepolia.basescan.org/address/0xD89610Ec30e9453552ef7C45233DB00c154eEFf6) ·
+[SLH-DSA verifier](https://sepolia.basescan.org/address/0xD34E098caB8AB59068E9A8c2f96674fe8BfC8624) ·
+[PocketModule](https://sepolia.basescan.org/address/0x65E0dF3E04F3343Ca4077017059C40548de0fD2c) ·
+[EscapeHatchModule](https://sepolia.basescan.org/address/0x96e52eC7702C7743595803cd6c104aD2F91fde37) ·
+[VaultSetup](https://sepolia.basescan.org/address/0x577117f108D0D8a9140b1b9dDd64F8dec06C0234).
 
 ## Quick start
 
@@ -252,7 +252,7 @@ Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra)
 |---|---|---|
 | Signature verification | ~800k (7,856-byte signature) | ~150k (3,856-byte signature) |
 | Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.05M, plus ~8 KB of calldata | ~331k, plus ~4 KB of calldata |
-| Pocket refill (ERC-20, first top-up) | ~106k | ~106k |
+| Pocket refill (ERC-20) | ~88k | ~88k |
 | PQGuard's checks per Safe transaction | ~20k | ~20k |
 
 Root operations are rare by design: setting budgets, freezing, migrating. Even the standard set is affordable on L1
@@ -261,7 +261,7 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 
 ## How it is tested
 
-- **147 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+- **149 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
 - **100% of the contracts' lines, statements, branches and functions** run under `forge coverage`.
 - **Mutation testing with two tools.** Every change to the contracts that the suites still pass is one that cannot
@@ -311,9 +311,9 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   conditions it flips and shifts every comparison (slither-mutate compares no addresses), takes every operand
   out of a chain of `||` or `&&`, and drops every negation; in assembly, where the verifiers do their work, it
   swaps the operations, moves each offset and count by one, and takes out each check.
-  The suites pass after both tools only on changes that cannot matter: `== 0` to `<= 0` on a length, a constant
-  made immutable, a narrower type that still holds every value, a check that the lines after it repeat, and in
-  assembly an offset or a size moved within the room the code leaves.
+  The suites pass after both tools only on changes that cannot matter: `== 0` to `<= 0` or `!= 0` to `> 0` on an
+  unsigned number, a constant made immutable, a narrower type that still holds every value, a check that the lines
+  after it repeat, and in assembly an offset or a size moved within the room the code leaves.
 - The SDK's pocket guard was checked the same way with Stryker. Its tests catch 94% of the changes, and what is
   left is equivalent, a message's text, or caught only by the test that runs on anvil.
 

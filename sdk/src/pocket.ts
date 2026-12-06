@@ -36,7 +36,7 @@ import {
 } from 'viem';
 
 const pocketModuleAbi = parseAbi([
-  'function getPocket(address safe, bytes32 id) view returns ((address agent, uint96 cap, address token, uint32 period, uint64 windowStart, uint96 toppedUp, bool frozen))',
+  'function getPocket(address safe, bytes32 id) view returns ((address agent, uint96 cap, address token, uint32 period, uint64 windowStart, bool frozen))',
   'function safeFrozen(address safe) view returns (bool)',
   'function refillable(address safe, bytes32 id) view returns (uint256)',
   'function freezePocket(address safe, bytes32 id)',

@@ -8,9 +8,11 @@ import {ISafe} from "./interfaces/ISafe.sol";
 
 /// @title PocketModule
 /// @notice Gives AI agents bounded budgets instead of keys. A pocket is a hot wallet (an agent's EOA, KMS key or
-///         smart account) that the Safe tops up to at most `cap`, and by at most `cap` per window. The agent spends
-///         from the pocket with any client (x402, plain transfers, DeFi), so the budget is enforced by the pocket
-///         balance itself and needs no signature policy at the payment layer.
+///         smart account) that the Safe tops up to at most `cap`, once per window: the balance the pocket carries
+///         into a window counts against it, so the agent can spend at most `cap` per window, and at most `2 * cap`
+///         in any span shorter than a window. The agent spends from the pocket with any client (x402, plain
+///         transfers, DeFi), so the budget is enforced by the pocket balance itself and needs no signature policy at
+///         the payment layer.
 ///
 ///         Authority is asymmetric:
 ///         - Configuring and unfreezing go through the Safe itself, i.e. its full threshold (ECDSA AND
@@ -22,11 +24,10 @@ import {ISafe} from "./interfaces/ISafe.sol";
 contract PocketModule is EIP712 {
     struct Pocket {
         address agent; // hot wallet that receives top-ups and spends them
-        uint96 cap; // maximum pocket balance, and maximum top-ups per window
+        uint96 cap; // the pocket's balance after a top-up, and the most the agent can spend per window
         address token; // ERC-20 token, or address(0) for the native coin
         uint32 period; // window length in seconds
-        uint64 windowStart; // start of the current window
-        uint96 toppedUp; // amount topped up during the current window
+        uint64 windowStart; // when the current window opened, with its top-up (0 before the first)
         bool frozen;
     }
 
@@ -73,7 +74,6 @@ contract PocketModule is EIP712 {
         p.token = token;
         p.period = period;
         p.windowStart = 0;
-        p.toppedUp = 0;
         emit PocketSet(msg.sender, id, agent, token, cap, period);
     }
 
@@ -108,20 +108,18 @@ contract PocketModule is EIP712 {
     // Refill: permissionless.
     // ---------------------------------------------------------------------------------------------------------
 
-    /// @notice Tops the pocket up toward `cap`, limited by what is left of this window's allowance.
+    /// @notice Tops the pocket up to `cap`, at most once per window. A window opens with its top-up and lasts
+    ///         `period`, so the balance the pocket carries into a window counts against it.
     /// @return amount Amount moved from the Safe to the agent (0 when nothing is due; no state changes then).
     function refill(address safe, bytes32 id) external returns (uint256 amount) {
         Pocket storage p = _pockets[safe][id];
         if (p.agent == address(0)) revert UnknownPocket();
         if (p.frozen || safeFrozen[safe]) revert Frozen();
 
-        bool newWindow;
-        uint256 used;
-        (amount, newWindow, used) = _quote(p);
+        amount = _quote(p);
         if (amount == 0) return 0;
 
-        if (newWindow) p.windowStart = uint64(block.timestamp);
-        p.toppedUp = uint96(used + amount); // used + amount <= cap < 2^96
+        p.windowStart = uint64(block.timestamp);
         emit Refilled(safe, id, p.agent, amount);
         _transferFromSafe(safe, p.token, p.agent, amount);
     }
@@ -173,22 +171,21 @@ contract PocketModule is EIP712 {
     function refillable(address safe, bytes32 id) external view returns (uint256 amount) {
         Pocket storage p = _pockets[safe][id];
         if (p.agent == address(0) || p.frozen || safeFrozen[safe]) return 0;
-        (amount,,) = _quote(p);
+        amount = _quote(p);
     }
 
     // ---------------------------------------------------------------------------------------------------------
     // Internals
     // ---------------------------------------------------------------------------------------------------------
 
-    function _quote(Pocket storage p) private view returns (uint256 amount, bool newWindow, uint256 used) {
-        newWindow = block.timestamp >= uint256(p.windowStart) + p.period;
-        used = newWindow ? 0 : p.toppedUp;
-        uint256 cap = p.cap;
+    /// @dev One top-up per window, to `cap`: until the window that a top-up opened has ended, nothing more is due. So
+    ///      what the agent can spend in a window, the balance it carried in and the top-up together, never exceeds
+    ///      `cap`. Counting top-ups alone instead would let a pocket that entered a window full take nearly a whole
+    ///      extra cap before that window ends.
+    function _quote(Pocket storage p) private view returns (uint256) {
+        if (p.windowStart != 0 && block.timestamp < uint256(p.windowStart) + p.period) return 0;
         uint256 balance = p.token == address(0) ? p.agent.balance : IERC20(p.token).balanceOf(p.agent);
-        if (balance >= cap || used >= cap) return (0, newWindow, used);
-        amount = cap - balance;
-        uint256 left = cap - used;
-        if (amount > left) amount = left;
+        return balance >= p.cap ? 0 : p.cap - balance;
     }
 
     function _freezeSafe(address safe, address by) private {

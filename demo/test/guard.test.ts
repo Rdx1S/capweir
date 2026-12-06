@@ -34,7 +34,7 @@ function chain(balance: bigint, clockOffset = 0n) {
     getBlock: async () => ({ number: 1n, timestamp: now() }),
     async readContract({ functionName, args }) {
       if (functionName === 'getPocket') {
-        return { agent: agent.address, cap: 30_000n, token: USDC, period: 3600, windowStart: now() - 5n, toppedUp: 30_000n, frozen: false };
+        return { agent: agent.address, cap: 30_000n, token: USDC, period: 3600, windowStart: now() - 5n, frozen: false };
       }
       if (functionName === 'safeFrozen') return false;
       if (functionName === 'refillable') return 0n;

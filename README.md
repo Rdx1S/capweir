@@ -379,7 +379,7 @@ change; everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 Capweir is free and open source. If it is useful to you, you can support its development with a donation:
 
-- **ETH** on Ethereum: `0x1485097868d5Dd79b7EC424C48b95E9c7aF81843`
+- **ETH** on Ethereum, Base or Arbitrum: `0x1485097868d5Dd79b7EC424C48b95E9c7aF81843`
 - **USDT** on Tron (TRC-20): `TULspMP4ubbVX2tzmwzDJsg7qrzTSq7sDn`
 
 Send each coin only on the network named beside it.

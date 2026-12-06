@@ -1,6 +1,7 @@
 // The workers behind the compact signer. Each runs one instance of the signer module (worker.ts): module Web
 // Workers in browsers, worker threads in Node. Tasks wait in order and go to the next free worker. The tasks of one
 // signature form a job, so that a failure or an abort drops the rest of them.
+import { nodeProcess } from './node.ts';
 
 export type Operation = 'plan' | 'fors' | 'xmss' | 'finish' | 'nodes' | 'keygen' | 'cache' | 'check' | 'verify';
 
@@ -20,6 +21,8 @@ export interface Endpoint {
   terminate(): void;
   /** Node: whether the worker thread holds the process open; an idle one does not. */
   hold(busy: boolean): void;
+  /** The location it was started from, when the caller gave one: named when it does not answer. */
+  from?: string;
 }
 
 interface Task {
@@ -37,6 +40,8 @@ interface Slot {
   endpoint?: Endpoint;
   task?: Task;
   id?: number;
+  /** Runs out when a started worker has not said it is ready. */
+  deadline?: ReturnType<typeof setTimeout>;
 }
 
 /** A queued operation. */
@@ -48,7 +53,14 @@ export interface Submitted {
 /** Starts a worker that sends its replies to `onReply`, and reports its death to `onFailure`. */
 export type StartWorker = (onReply: (reply: WorkerReply) => void, onFailure: (error: Error) => void) => Promise<Endpoint>;
 
-const inNode = typeof process === 'object' && typeof process.versions?.node === 'string';
+/**
+ * How long workers started from a location the caller gave have to answer for the first time: far longer than
+ * loading and starting one takes, though a machine under heavy load can come close.
+ */
+const START_TIMEOUT_MS = 30_000;
+
+/** What to do when the signer's worker or module is not where the SDK's code expects it, as in a bundle. */
+export const IN_A_BUNDLE = 'if a bundler built this, say where the signer’s files are with the worker and wasm options';
 
 /** The error an aborted signal stands for: its reason, or an Error saying so. */
 function abortError(signal: AbortSignal): Error {
@@ -56,28 +68,44 @@ function abortError(signal: AbortSignal): Error {
   return reason instanceof Error ? reason : new Error(reason === undefined ? 'aborted' : `aborted: ${String(reason)}`);
 }
 
-export const startWorker: StartWorker = async (onReply, onFailure) => {
-  if (inNode) {
-    const { Worker } = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:worker_threads');
-    const worker = new Worker(new URL('./worker.ts', import.meta.url));
+/**
+ * Starts the signer's workers from `location`, or from the worker next to this file.
+ *
+ * The default is the same expression both times, a `new URL` of the worker's name against `import.meta.url`, and
+ * `import.meta.url` is used nowhere on its own: the expression is a pattern bundlers resolve when they build, the
+ * bare value one that some of them replace with this file's path on the machine that built the bundle.
+ */
+export const workersAt = (location?: URL): StartWorker => async (onReply, onFailure) => {
+  const from = location?.href;
+  if (nodeProcess) {
+    const { Worker } = nodeProcess.getBuiltinModule('node:worker_threads');
+    const worker = new Worker(location ?? new URL('./worker.ts', import.meta.url));
     worker.on('message', onReply);
     worker.on('messageerror', () => onFailure(new Error('a signer worker sent a message that could not be read')));
-    worker.on('error', onFailure);
+    worker.on('error', (error: Error & { code?: string }) => {
+      // In a bundle for Node the worker's file is not beside this code: say what to do, not only what is missing.
+      const missing = location === undefined && (error.code === 'ERR_MODULE_NOT_FOUND' || /Cannot find module/.test(error.message));
+      onFailure(missing ? new Error(`the signer's worker is not next to the SDK's code (${error.message}): ${IN_A_BUNDLE}`) : error);
+    });
     worker.on('exit', (code) => onFailure(new Error(`a signer worker stopped (exit code ${code})`)));
     return {
       post: (message) => worker.postMessage(message),
       terminate: () => void worker.terminate(),
       hold: (busy) => (busy ? worker.ref() : worker.unref()),
+      from,
     };
   }
-  const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  // Bundlers that follow this pattern build the worker as a chunk of its own; it has to stay spelled out like this.
+  const worker = location
+    ? new Worker(location, { type: 'module' })
+    : new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (event: MessageEvent<WorkerReply>) => onReply(event.data);
   worker.onerror = (event) => {
     event.preventDefault();
-    onFailure(new Error(event.message || 'a signer worker failed to load'));
+    onFailure(new Error(event.message || (from ? `a signer worker failed to load from ${from}` : `a signer worker failed to load: ${IN_A_BUNDLE}`)));
   };
   worker.onmessageerror = () => onFailure(new Error('a signer worker sent a message that could not be read'));
-  return { post: (message) => worker.postMessage(message), terminate: () => worker.terminate(), hold: () => {} };
+  return { post: (message) => worker.postMessage(message), terminate: () => worker.terminate(), hold: () => {}, from };
 };
 
 /** The tasks of one operation of the signer, such as one signature. */
@@ -123,6 +151,7 @@ export class WorkerPool {
   readonly size: number;
   readonly #load: () => Promise<WebAssembly.Module>;
   readonly #spawn: StartWorker;
+  readonly #startTimeoutMs: number;
   readonly #slots = new Set<Slot>();
   #module: Promise<WebAssembly.Module> | undefined;
   #queue: Task[] = [];
@@ -130,12 +159,20 @@ export class WorkerPool {
   #closed = false;
   /** Why the last worker failed to start. No new worker starts during this operation, unless one does start. */
   #broken: Error | undefined;
+  /** Whether a worker has ever answered. Then the script they start from is the signer's, and a slow start is only slow. */
+  #answered = false;
 
-  constructor(size: number, load: () => Promise<WebAssembly.Module>, spawn: StartWorker = startWorker) {
+  constructor(
+    size: number,
+    load: () => Promise<WebAssembly.Module>,
+    spawn: StartWorker = workersAt(),
+    startTimeoutMs = START_TIMEOUT_MS,
+  ) {
     if (!Number.isInteger(size) || size < 1) throw new RangeError(`a pool needs a whole number of workers, got ${size}`);
     this.size = size;
     this.#load = load;
     this.#spawn = spawn;
+    this.#startTimeoutMs = startTimeoutMs;
   }
 
   /** Runs `body` with a job that is cancelled when `body` fails, when `signal` aborts, and when `body` ends. */
@@ -227,6 +264,15 @@ export class WorkerPool {
         slot.endpoint = endpoint;
         endpoint.hold(true);
         endpoint.post({ kind: 'init', module: await module });
+        // A script that runs but is not the signer's worker never answers, and nothing else would end the wait. Only
+        // a location the caller gave can be such a script, and only until a worker from it has answered: after
+        // that, a worker that is slow to start is left to start.
+        if (slot.state !== 'starting' || endpoint.from === undefined || this.#answered) return;
+        slot.deadline = setTimeout(() => {
+          const where = endpoint.from ? ` started from ${endpoint.from}` : '';
+          const seconds = this.#startTimeoutMs / 1000;
+          this.#onFailure(slot, new Error(`a signer worker${where} did not answer within ${seconds} s: is that script the SDK's worker?`));
+        }, this.#startTimeoutMs);
       } catch (err) {
         this.#onFailure(slot, err instanceof Error ? err : new Error(String(err)));
       }
@@ -236,6 +282,11 @@ export class WorkerPool {
   #onReply(slot: Slot, reply: WorkerReply): void {
     if (slot.state === 'stopped') return;
     if (reply.kind === 'ready') {
+      if (slot.state !== 'starting') return; // only a worker being started gets ready
+      if (!this.#answered) {
+        this.#answered = true;
+        for (const starting of this.#slots) clearTimeout(starting.deadline);
+      }
       this.#broken = undefined;
       slot.state = 'idle';
       slot.endpoint?.hold(false);
@@ -273,6 +324,7 @@ export class WorkerPool {
   }
 
   #stop(slot: Slot): void {
+    clearTimeout(slot.deadline);
     slot.state = 'stopped';
     this.#slots.delete(slot);
     slot.endpoint?.terminate();

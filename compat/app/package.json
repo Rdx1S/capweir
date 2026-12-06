@@ -1,0 +1,7 @@
+{
+  "name": "compat-app",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A page that signs with the SDK's compact signer, for the compatibility tests to build with each bundler",
+  "type": "module"
+}

@@ -7,12 +7,30 @@
   "engines": {
     "node": ">=22.18"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./compact": {
+      "types": "./dist/compact/index.d.ts",
+      "default": "./dist/compact/index.js"
+    },
+    "./worker": "./dist/compact/worker.js",
+    "./slh-dsa-sha2-128-24.wasm": "./wasm/slh-dsa-sha2-128-24.wasm",
+    "./package.json": "./package.json"
   },
+  "files": [
+    "dist",
+    "wasm"
+  ],
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.ts",
+    "prepack": "npm run build",
     "fixtures": "node scripts/gen-fixtures.ts",
     "fixtures:128-24": "node scripts/gen-fixtures-128-24.ts",
     "build:wasm": "node scripts/build-wasm.ts"

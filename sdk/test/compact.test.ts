@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { relative } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { type Address, type Hex, concatHex, keccak256, size, slice, toBytes } from 'viem';
 import {
   COMPACT_PQ_CACHE_BYTES,
@@ -146,6 +148,45 @@ describe('the compact signer', { timeout: 600_000 }, () => {
     missing.close();
   });
 
+  test('starts its workers from the location it is given, however written, and from nowhere else', async () => {
+    // As a URL, as its text, and as a file path from the working directory.
+    const spellings = (url: URL) => [url, url.href, relative(process.cwd(), fileURLToPath(url))];
+    for (const worker of spellings(new URL('../src/compact/worker.ts', import.meta.url))) {
+      const one = createCompactPQSigner({ workers: 1, worker });
+      try {
+        assert.ok(await one.verify(keys.publicKey, deterministic.message, deterministic.signature), String(worker));
+      } finally {
+        one.close();
+      }
+    }
+    // A location with no worker fails the operation: the signer does not fall back to its own.
+    for (const worker of spellings(new URL('./no-such-worker.ts', import.meta.url))) {
+      const missing = createCompactPQSigner({ workers: 2, worker });
+      await assert.rejects(missing.verify(keys.publicKey, deterministic.message, deterministic.signature), /no-such-worker\.ts/, String(worker));
+      missing.close();
+    }
+    // A script that is there but is not the worker: this one ends at once, and the operation with it.
+    const other = createCompactPQSigner({ workers: 1, worker: new URL('../src/compact/wasm.ts', import.meta.url) });
+    await assert.rejects(other.verify(keys.publicKey, deterministic.message, deterministic.signature), /a signer worker stopped/);
+    other.close();
+    for (const worker of [5, '', {}, null]) {
+      assert.throws(() => createCompactPQSigner({ worker: worker as never }), /worker: expected a URL or a string that is not empty/);
+    }
+  });
+
+  test('takes its options from the object it is given, not from what that object inherits', async () => {
+    // What a prototype-pollution bug elsewhere on a page amounts to: options that nobody passed. `worker` names the
+    // script that would be handed the secret key.
+    const inherited = { workers: 0, wasm: 'file:///nonexistent/signer.wasm', worker: new URL('./no-such-worker.ts', import.meta.url) };
+    const one = createCompactPQSigner(Object.create(inherited));
+    try {
+      assert.ok(one.workers >= 1);
+      assert.ok(await one.verify(keys.publicKey, deterministic.message, deterministic.signature));
+    } finally {
+      one.close();
+    }
+  });
+
   test('refuses worker counts and inputs that are not what they claim', async () => {
     for (const workers of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       assert.throws(() => createCompactPQSigner({ workers }), RangeError, String(workers));
@@ -229,6 +270,21 @@ window.check = async ({ secretKey, publicKey, cache, message }) => {
     signer.close();
   }
 };
+// The worker option: what each location gives, 'true' for a signature that verifies.
+window.checkWorkers = async ({ publicKey, message, signature }, locations) => {
+  const outcomes = [];
+  for (const worker of [...locations, ...locations.map((path) => new URL(path, location.href))]) {
+    const signer = createCompactPQSigner({ workers: 1, worker });
+    try {
+      outcomes.push(String(await signer.verify(publicKey, message, signature)));
+    } catch (err) {
+      outcomes.push('error: ' + err.message);
+    } finally {
+      signer.close();
+    }
+  }
+  return outcomes;
+};
 window.loaded = true;
 </script>`;
     let server: Awaited<ReturnType<typeof serveSdk>>;
@@ -260,6 +316,18 @@ window.loaded = true;
       assert.ok(result.valid);
       assert.equal(result.isolated, false);
       assert.equal(result.sharedMemory, 'undefined', 'no SharedArrayBuffer on this page, and none needed');
+    });
+
+    test('starts its workers from the location it is given, as text or as a URL, and from nowhere else', async () => {
+      const vector = { publicKey: keys.publicKey, message: deterministic.message, signature: deterministic.signature };
+      const locations = ['/src/compact/worker.ts', '/src/compact/no-such-worker.ts'];
+      const outcomes = await browser.evaluate<string[]>(`window.checkWorkers(${JSON.stringify(vector)}, ${JSON.stringify(locations)})`);
+      const noWorker = /^error: a signer worker failed to load from http:\/\/localhost:\d+\/src\/compact\/no-such-worker\.ts$/;
+      assert.equal(outcomes.length, 4);
+      for (const [i, outcome] of outcomes.entries()) {
+        if (i % 2 === 0) assert.equal(outcome, 'true');
+        else assert.match(outcome, noWorker);
+      }
     });
   });
 });

@@ -1,5 +1,6 @@
 // A worker of the compact signer: one instance of the signer module, one operation at a time. pool.ts starts it as
 // a module Web Worker in browsers and as a worker thread in Node; the messages are the same in both.
+import { nodeProcess } from './node.ts';
 import type { Operation, WorkerMessage, WorkerReply } from './pool.ts';
 import { SignerWasm } from './wasm.ts';
 
@@ -68,8 +69,10 @@ async function handle(message: WorkerMessage): Promise<WorkerReply> {
 
 const transfer = (reply: WorkerReply): ArrayBuffer[] => (reply.kind === 'done' ? [reply.result.buffer as ArrayBuffer] : []);
 
-if (typeof process === 'object' && typeof process.versions?.node === 'string') {
-  const { parentPort } = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:worker_threads');
+if (nodeProcess) {
+  // No import() here: this file must need no top-level await, which a worker built as a classic script (Vite's
+  // default) cannot have.
+  const { parentPort } = nodeProcess.getBuiltinModule('node:worker_threads');
   const port = parentPort;
   if (!port) throw new Error('worker.ts runs as a worker thread of the compact signer');
   port.on('message', async (message: WorkerMessage) => {

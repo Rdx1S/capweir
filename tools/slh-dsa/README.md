@@ -102,4 +102,5 @@ performance and 6 efficiency cores):
 | Signature, redundant FORS trees | 1.8 s | | 7.7 s | |
 | Key generation (and its cache) | 4.0 s | about 85 s (estimated) | 16 s | 17 s (tree cache) |
 
-Signatures, keys and tree caches are byte-identical to the native signer's.
+Signatures, keys and tree caches are byte-identical to the native signer's. A signature takes about 5 s in
+Firefox 159 and 6.5 s in WebKit 27.2, which gives a page at most 8 workers (measured by `compat/`).

@@ -13,6 +13,10 @@ interface Behavior {
   failStart?(n: number): boolean;
   /** Whether workers stay silent instead of reporting that they are ready. */
   neverReady?: boolean;
+  /** How long worker `worker` takes to report that it is ready, in ms: 1 by default. */
+  readyAfter?(worker: number): number;
+  /** Whether a worker says once more that it is ready, in the middle of each task. */
+  readyAgain?: boolean;
 }
 
 function fakeWorkers(behavior: Behavior = {}) {
@@ -24,13 +28,14 @@ function fakeWorkers(behavior: Behavior = {}) {
     let alive = true;
     const endpoint: Endpoint = {
       post(message) {
+        if (message.kind === 'init') {
+          if (!behavior.neverReady) setTimeout(() => alive && onReply({ kind: 'ready' }), behavior.readyAfter?.(worker) ?? 1);
+          return;
+        }
         setTimeout(() => {
           if (!alive) return;
-          if (message.kind === 'init') {
-            if (!behavior.neverReady) onReply({ kind: 'ready' });
-            return;
-          }
           ran.push({ worker, args: message.args });
+          if (behavior.readyAgain) onReply({ kind: 'ready' });
           const reply = behavior.run?.(worker, message) ?? { kind: 'done', id: message.id, result: Uint8Array.of(worker) };
           if (reply === 'crash') {
             alive = false;
@@ -116,6 +121,52 @@ describe('the worker pool', () => {
   test('when no worker can start, the queued tasks fail with the reason', async () => {
     const pool = new WorkerPool(2, noModule, fakeWorkers({ failStart: () => true }).spawn);
     await assert.rejects(pool.within(undefined, (job) => job.submit('verify', []).done), /could not start/);
+    pool.close();
+  });
+
+  test('a worker that never says it is ready fails the operation at its start deadline, and says where it came from', { timeout: 20_000 }, async () => {
+    // What a `worker` option pointed at some other script gives: it runs, and answers nothing.
+    const silent = fakeWorkers({ neverReady: true });
+    const elsewhere: StartWorker = async (onReply, onFailure) => ({
+      ...(await silent.spawn(onReply, onFailure)),
+      from: 'https://example.org/not-the-worker.js',
+    });
+    const pool = new WorkerPool(2, noModule, elsewhere, 50);
+    await assert.rejects(
+      pool.within(undefined, (job) => job.submit('verify', []).done),
+      /^Error: a signer worker started from https:\/\/example\.org\/not-the-worker\.js did not answer within 0\.05 s: is that script the SDK's worker\?$/,
+    );
+    pool.close();
+
+    // Once one worker from that location has answered, the script is the signer's: a worker slow to start is left
+    // to start, and does its share. (A machine under heavy load starts workers that slowly.) That holds for a
+    // worker started together with the first, and for one started after the first has answered.
+    for (const together of [true, false]) {
+      const uneven = fakeWorkers({ readyAfter: (worker) => (worker === 0 ? 1 : 200) });
+      const named: StartWorker = async (onReply, onFailure) => ({ ...(await uneven.spawn(onReply, onFailure)), from: 'https://example.org/worker.js' });
+      const patient = new WorkerPool(2, noModule, named, 50);
+      const share = () => patient.within(undefined, (job) => Promise.all(Array.from({ length: 8 }, (_, i) => job.submit('fors', [i]).done)));
+      // One task starts one worker; eight start both.
+      if (!together) assert.deepEqual(await patient.within(undefined, (job) => job.submit('verify', []).done), Uint8Array.of(0));
+      assert.deepEqual(new Set((await share()).map((r) => r[0])), new Set([0]));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.deepEqual(new Set((await share()).map((r) => r[0])), new Set([0, 1]), `the slow worker was not cut off (${together})`);
+      assert.equal(uneven.started(), 2);
+      patient.close();
+    }
+
+    // The workers the SDK starts from its own location have no deadline: there is no other script to mistake.
+    const own = new WorkerPool(1, noModule, fakeWorkers({ readyAfter: () => 200 }).spawn, 50);
+    assert.deepEqual(await own.within(undefined, (job) => job.submit('verify', []).done), Uint8Array.of(0));
+    own.close();
+  });
+
+  test('a worker saying it is ready while it works is not handed a second task', { timeout: 20_000 }, async () => {
+    const fake = fakeWorkers({ readyAgain: true });
+    const pool = new WorkerPool(1, noModule, fake.spawn);
+    const results = await pool.within(undefined, (job) => Promise.all([1, 2, 3].map((i) => job.submit('fors', [i]).done)));
+    assert.deepEqual(results.map((r) => r[0]), [0, 0, 0]);
+    assert.deepEqual(fake.ran.map((run) => run.args[0]), [1, 2, 3], 'one at a time, each to its end');
     pool.close();
   });
 

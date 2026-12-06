@@ -8,9 +8,10 @@
 // leaves against their parts and verifies the result before returning it. Workers exchange plain messages: no
 // SharedArrayBuffer, so the page needs no cross-origin isolation.
 //
-// This file imports nothing at run time, so it loads as it is in a browser, without viem.
+// At run time this file imports nothing from outside this folder, so a browser loads it as it is, without viem.
 import type { Hex } from 'viem';
-import { type Job, WorkerPool } from './pool.ts';
+import { nodeProcess } from './node.ts';
+import { IN_A_BUNDLE, type Job, WorkerPool, workersAt } from './pool.ts';
 
 /** The compact parameter set. Its on-chain verifier is `SlhDsaSha2_128_24Verifier` (~150k gas). */
 export const COMPACT_PQ_SCHEME = 'SLH-DSA-SHA2-128-24';
@@ -65,12 +66,20 @@ export interface CompactSignerOptions {
   /** Number of workers, a whole number from 1. Defaults to the number of logical cores, at most 16. */
   workers?: number;
   /**
-   * The signer module: compiled, as bytes, or where to load it from (a URL, or in Node also a file path). Defaults
-   * to sdk/wasm/slh-dsa-sha2-128-24.wasm. Bundlers that follow `new URL(..., import.meta.url)` ship it, and the
-   * worker, as assets; the `node:` imports are marked for webpack and Vite to leave alone. Tested in Node and in
-   * Chrome without a bundler.
+   * The signer module: compiled, as bytes, or where to load it from. A string is a URL, relative to the page; in
+   * Node it may also be a file path, relative to the working directory. Defaults to wasm/slh-dsa-sha2-128-24.wasm
+   * in this package, which a bundler that follows `new URL(..., import.meta.url)` ships as an asset.
    */
   wasm?: WebAssembly.Module | BufferSource | URL | string;
+  /**
+   * Where the worker's script is, written as for `wasm`. Defaults to the worker in this package, which a bundler
+   * that follows `new Worker(new URL(..., import.meta.url))` builds as a chunk of its own. For one that does not,
+   * such as esbuild, and for a bundle made for Node, build this package's `./worker` entry as a file of its own
+   * and give its location here (and the module's in `wasm`, where the bundler does not ship that either). The
+   * worker is handed the secret key: it is code you trust as you trust the page's own, from a place only you
+   * write to. A script that is not the SDK's worker fails the operation, after 30 s if it never answers.
+   */
+  worker?: URL | string;
 }
 
 export interface CompactPQSigner {
@@ -92,12 +101,17 @@ export interface CompactPQSigner {
 
 /** Creates the signer. Workers start on first use; in Node, idle workers do not keep the process alive. */
 export function createCompactPQSigner(options: CompactSignerOptions = {}): CompactPQSigner {
+  // Only what the caller set on `options` itself. A value found further up the prototype chain could have been put
+  // there by other code on the page, and `worker` names the script that is handed the secret key.
+  const own = <K extends keyof CompactSignerOptions>(key: K): CompactSignerOptions[K] =>
+    Object.hasOwn(options, key) ? options[key] : undefined;
   const cores = globalThis.navigator?.hardwareConcurrency || 4;
-  const workers = options.workers ?? Math.min(16, cores);
+  const workers = own('workers') ?? Math.min(16, cores);
   if (!Number.isInteger(workers) || workers < 1) {
-    throw new RangeError(`workers must be a whole number from 1, got ${options.workers}`);
+    throw new RangeError(`workers must be a whole number from 1, got ${workers}`);
   }
-  const pool = new WorkerPool(workers, () => loadModule(options.wasm));
+  const [wasm, worker] = [own('wasm'), own('worker')];
+  const pool = new WorkerPool(workers, () => loadModule(wasm), workersAt(worker === undefined ? undefined : locate(worker, 'worker')));
 
   const cacheParts = async (
     job: Job,
@@ -181,26 +195,38 @@ export function createCompactPQSigner(options: CompactSignerOptions = {}): Compa
 async function loadModule(source: CompactSignerOptions['wasm']): Promise<WebAssembly.Module> {
   if (source instanceof WebAssembly.Module) return source;
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return WebAssembly.compile(source);
-  const url = source === undefined ? new URL('../../wasm/slh-dsa-sha2-128-24.wasm', import.meta.url) : await locate(source);
-  if (url.protocol === 'file:') {
-    const { readFile } = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:fs/promises');
-    return WebAssembly.compile(await readFile(url));
+  const url =
+    source === undefined ? new URL('../../wasm/slh-dsa-sha2-128-24.wasm', import.meta.url) : locate(source, 'wasm');
+  // Where the caller named no location, a module that is not there is most likely a bundle that did not ship it.
+  const hint = source === undefined ? `: ${IN_A_BUNDLE}` : '';
+  if (url.protocol === 'file:' && nodeProcess) {
+    const bytes = await nodeProcess
+      .getBuiltinModule('node:fs/promises')
+      .readFile(url)
+      .catch((err: Error) => {
+        throw hint ? new Error(`the signer module is not next to the SDK's code (${err.message})${hint}`) : err;
+      });
+    return WebAssembly.compile(bytes);
   }
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`could not load the signer module from ${url}: HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`could not load the signer module from ${url}: HTTP ${response.status}${hint}`);
   return WebAssembly.compile(await response.arrayBuffer());
 }
 
-/** Where a `wasm` option string points: a URL, resolved like a link on the page; in Node, a file path. */
-async function locate(source: URL | string): Promise<URL> {
-  if (source instanceof URL) return source;
-  if (globalThis.location !== undefined) return new URL(source, globalThis.location.href);
-  if (/^(?:https?|file|data|blob):/i.test(source)) return new URL(source);
-  const [{ resolve }, { pathToFileURL }] = await Promise.all([
-    import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:path'),
-    import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:url'),
-  ]);
-  return pathToFileURL(resolve(source));
+/**
+ * Where a `wasm` or `worker` option points. In Node a string is a URL or else a file path, taken from the working
+ * directory; on a page it is a URL, taken from where the page's links are taken from.
+ */
+function locate(source: URL | string, label: string): URL {
+  if (source instanceof URL) return new URL(source.href); // a copy: what the caller does to its URL later moves nothing
+  if (typeof source !== 'string' || source === '') throw new TypeError(`${label}: expected a URL or a string that is not empty`);
+  if (nodeProcess) {
+    if (/^(?:https?|file|data|blob):/i.test(source)) return new URL(source);
+    const { resolve } = nodeProcess.getBuiltinModule('node:path');
+    return nodeProcess.getBuiltinModule('node:url').pathToFileURL(resolve(source));
+  }
+  const base = globalThis.document?.baseURI ?? globalThis.location?.href;
+  return base === undefined ? new URL(source) : new URL(source, base);
 }
 
 function toBytes(value: Hex | Uint8Array, length: number | undefined, label: string): Uint8Array {

@@ -5,6 +5,11 @@ contracts/broadcast/
 
 # Node
 node_modules/
+*.tgz
+
+# The SDK's built package (npm run build, npm pack), and where the compatibility tests unpack and build it
+sdk/dist/
+compat/.work/
 
 # OS / editors
 .DS_Store

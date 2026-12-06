@@ -69,6 +69,12 @@ const { publicKey, secretKey, cache } = await signer.generateKeyPair(); // the c
 const signature = await signer.sign(secretKey, pqOwnerDigest({ chainId, pqOwner, hash }), { cache });
 ```
 
+Inside this repository the SDK runs as TypeScript, from `sdk/src/index.ts`. For another project, `npm pack` in
+`sdk/` builds a package of JavaScript and declarations. Node, Vite, webpack, Rspack, Parcel and Next.js take it
+without settings and ship the signer's worker and WebAssembly module on their own; esbuild is told where the two
+are. [`compat/`](compat/README.md) tests each of them in Chrome, and each way a worker can start in Firefox and
+WebKit as well.
+
 In a browser the root key can live in a passkey instead: the WebAuthn PRF extension gives the passkey's secret
 bytes, from which the seed is derived each time the key signs, behind the user's biometric or PIN. Nothing secret
 is stored; the public key and the tree cache are, and `recoverPasskeyRootKey` rebuilds them from the public key on
@@ -102,10 +108,12 @@ sdk/                        TypeScript SDK (viem + noble-post-quantum)
   wasm/                     the signer module, built from tools/slh-dsa/wasm by scripts/build-wasm.ts
   src/safe.ts               Safe signature packing (ECDSA + contract signatures)
   src/messages.ts           EIP-712 digests for freezing, the escape hatch and recovery
+  scripts/build.ts          the package `npm pack` ships: JavaScript and declarations in dist/
   scripts/ffi.ts            bridge used by Foundry tests (vm.ffi)
   scripts/gen-fixtures.ts   known-answer vectors for the 128s verifier (noble)
   scripts/gen-fixtures-128-24.ts  vectors for the compact verifier (Rust signer, checked against noble on 128s)
 tools/slh-dsa/              Rust FIPS 205 signer for both parameter sets, multi-threaded; wasm/ is the SDK's build
+compat/                     the packed SDK in Node, under bundlers, and in Chrome, Firefox and WebKit
 keeper/                     refills pockets, alerts on vault events and state, relays signed brakes
 demo/                       x402 demo on Base Sepolia (live) or a local fork
 docs/architecture.md        design, threat model, limitations
@@ -123,6 +131,7 @@ git clone --recursive <repo-url> capweir && cd capweir
 (cd contracts && scripts/test-safe-1.5.0.sh)   # the same suite on Safe v1.5.0 instead of the pinned v1.4.1
 (cd keeper && npm install && npm test)   # the keeper against the real contracts on anvil
 (cd demo && npm install && npm test)   # the SDK's x402 pocket guard on the stock x402 client
+(cd compat && npm install && npm run browsers && npm test)   # optional: the packed SDK under bundlers, in 3 browsers
 ```
 
 ## How the verifier is checked
@@ -138,8 +147,8 @@ git clone --recursive <repo-url> capweir && cd capweir
   signatures (Rust tests, the fixture script, and the compact Safe test, which signs through the cache).
   Verification cannot see a fault inside a FORS tree, so `--redundant` (`redundant: true` in the SDK) builds those
   trees twice and signs only if both agree; see [Safety checks](tools/slh-dsa/README.md#safety-checks).
-- The SDK's WebAssembly signer reproduces the native vectors byte for byte, in Node's worker threads and in
-  Chrome's Web Workers, and generates the same keys and tree caches.
+- The SDK's WebAssembly signer reproduces the native vectors byte for byte, in Node's worker threads and in the
+  Web Workers of Chrome, Firefox and WebKit, and generates the same keys and tree caches.
 - Fuzzing: flipping any single bit of a signature must make it invalid.
 - End-to-end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0; the
   SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the

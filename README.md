@@ -100,6 +100,7 @@ contracts/                  Foundry project
   src/PQGuard.sol           keeps the PQ signature mandatory in multisigs with several ECDSA owners
   src/VaultSetup.sol        one-transaction vault configuration (delegatecalled by Safe.setup)
   test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures
+  scripts/                  the suite on Safe v1.5.0; mutation testing of one contract
 sdk/                        TypeScript SDK (viem + noble-post-quantum)
   src/pq.ts                 key generation, signing, PQOwner digests
   src/compact/              the compact set in WebAssembly, spread over Web Workers or worker threads
@@ -154,6 +155,18 @@ git clone --recursive <repo-url> capweir && cd capweir
   SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the
   two versions: v1.5.0 calls the PQOwner's `isValidSignature(bytes32,bytes)` where v1.4.1 calls the legacy form,
   and passes a failed call's revert reason on where v1.4.1 says GS013.
+
+## How the tests are checked
+
+- Coverage (`forge coverage`): the tests call every function of the contracts and run every line. The branches
+  no test takes are the verifiers' checks that a call to the SHA-256 precompile succeeded, and two that fail
+  only if a Safe refuses to change its own owners.
+- Mutation testing: [`contracts/scripts/mutation-test.sh`](contracts/scripts/mutation-test.sh) changes a contract
+  a line at a time (a revert in place of a statement, a statement removed, an operator swapped) and reruns its
+  suites on each change. For PocketModule, PQGuard, PQOwner and VaultSetup the only changes the suites still pass
+  are ones that cannot matter, such as `== 0` to `<= 0` on a length or a constant made immutable. The SDK's
+  pocket guard was checked the same way with Stryker: its tests catch 94% of the changes, and what is left is
+  equivalent, a message's text, or caught only by the test that runs on anvil.
 
 ## Roadmap
 

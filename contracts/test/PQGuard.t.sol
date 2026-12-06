@@ -347,6 +347,8 @@ contract PQGuardTest is SafeTestBase {
         // A Safe that has a handler: three ECDSA keys sign a message in the vault's name, say a token
         // authorization, and the handler accepts it without the PQ key.
         Safe retrofitted = _treasuryWithHandler(address(0), address(handler));
+        assertEq(guard.fallbackHandlerOf(address(retrofitted)), address(handler));
+        assertEq(guard.fallbackHandlerOf(address(safe)), address(0));
         bytes32 digest = keccak256("transferWithAuthorization(vault, attacker, everything)");
         bytes32 messageHash = handler.getMessageHashForSafe(retrofitted, abi.encode(digest));
         bytes memory ecdsaOnly = _sigs(messageHash, 3, false);

@@ -23,6 +23,32 @@ contract ReturnFalseToken is ERC20ReturnFalseMock {
     constructor() ERC20("ReturnFalse", "RF") {}
 }
 
+/// @dev A token whose transfer moves nothing and answers with `size` bytes, the first word 1 (true).
+contract OddAnswerToken {
+    uint256 internal immutable _size;
+
+    constructor(uint256 size) {
+        _size = size;
+    }
+
+    function balanceOf(address) external pure returns (uint256) {
+        return 0;
+    }
+
+    function transfer(address, uint256) external view {
+        uint256 size = _size;
+        assembly ("memory-safe") {
+            let answer := mload(0x40)
+            mstore(answer, 1)
+            mstore(add(answer, 0x20), 0)
+            // The last `size` bytes of the word when shorter than one, so that a single byte is 0x01.
+            switch lt(size, 32)
+            case 1 { return(add(answer, sub(32, size)), size) }
+            default { return(answer, size) }
+        }
+    }
+}
+
 /// @notice Pocket logic on a single-owner Safe (the hybrid threshold is covered in HybridVault.t.sol).
 contract PocketModuleTest is SafeTestBase {
     PocketModule internal pockets;
@@ -38,6 +64,9 @@ contract PocketModuleTest is SafeTestBase {
     bytes32 internal constant ID = keccak256("research-agent");
     uint96 internal constant CAP = 100e6;
     uint32 internal constant DAY = 1 days;
+    /// A date like a real chain's, where a pocket's first top-up opens its first window. A test left at Foundry's
+    /// timestamp 1 runs inside a window that began at 0, and the pocket never has to open one.
+    uint256 internal constant A_REAL_DATE = 1_800_000_000;
 
     function setUp() public {
         _deploySafeInfra();
@@ -99,10 +128,81 @@ contract PocketModuleTest is SafeTestBase {
         assertEq(pockets.getPocket(address(safe), ID).toppedUp, CAP);
     }
 
+    function test_refill_laterTopUpsDoNotMoveTheWindow() public {
+        vm.warp(A_REAL_DATE);
+        usdc.mint(agent, 40e6);
+        assertEq(pockets.refill(address(safe), ID), 60e6);
+        _spend(50e6);
+        // Six hours on, the rest of this window's budget: the window still counts from its first top-up.
+        vm.warp(A_REAL_DATE + 6 hours);
+        assertEq(pockets.refill(address(safe), ID), 40e6);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, A_REAL_DATE);
+        assertEq(pockets.getPocket(address(safe), ID).toppedUp, CAP);
+        _spend(90e6);
+        vm.warp(A_REAL_DATE + DAY - 1);
+        assertEq(pockets.refill(address(safe), ID), 0);
+        vm.warp(A_REAL_DATE + DAY);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+    }
+
+    function test_refill_anAgentHoldingMoreThanTheCapGetsNothing() public {
+        usdc.mint(agent, uint256(CAP) + 1);
+        assertEq(pockets.refillable(address(safe), ID), 0);
+        assertEq(pockets.refill(address(safe), ID), 0);
+        assertEq(usdc.balanceOf(address(safe)), 1_000e6);
+        // Once it has spent down below the cap, it is topped up to the cap and no further.
+        _spend(31e6);
+        assertEq(pockets.refillable(address(safe), ID), 31e6 - 1);
+        assertEq(pockets.refill(address(safe), ID), 31e6 - 1);
+        assertEq(usdc.balanceOf(agent), CAP);
+    }
+
+    function test_refill_theBudgetHoldsInEveryWindow() public {
+        _theBudgetHoldsFrom(A_REAL_DATE);
+    }
+
+    function test_refill_theBudgetHoldsPastTheYear2106() public {
+        // Where a timestamp no longer fits 32 bits; the window's start is kept in 64.
+        _theBudgetHoldsFrom(uint256(type(uint32).max) + 1 days);
+    }
+
+    function _theBudgetHoldsFrom(uint256 start) internal {
+        vm.warp(start);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, start, "the first top-up opens a window");
+        _spend(CAP);
+        assertEq(pockets.refill(address(safe), ID), 0);
+
+        // The next window opens with the first top-up after this one has ended, and has the same budget...
+        uint256 second = start + DAY + 3 hours;
+        vm.warp(second);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, second);
+        _spend(CAP);
+        // ...which is used up until that window's last second.
+        assertEq(pockets.refill(address(safe), ID), 0);
+        vm.warp(second + DAY - 1);
+        assertEq(pockets.refillable(address(safe), ID), 0);
+        assertEq(pockets.refill(address(safe), ID), 0);
+        vm.warp(second + DAY);
+        assertEq(pockets.refillable(address(safe), ID), CAP);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+        assertEq(usdc.balanceOf(address(safe)), 1_000e6 - 3 * uint256(CAP));
+    }
+
     function test_refill_noopDoesNotMoveTheWindow() public {
         usdc.mint(agent, CAP);
         assertEq(pockets.refill(address(safe), ID), 0);
         assertEq(pockets.getPocket(address(safe), ID).windowStart, 0);
+
+        // Nor does it open one: the window starts with the first top-up that moves something.
+        vm.warp(A_REAL_DATE);
+        assertEq(pockets.refill(address(safe), ID), 0);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, 0);
+        _spend(10e6);
+        vm.warp(A_REAL_DATE + 1 hours);
+        assertEq(pockets.refill(address(safe), ID), 10e6);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, A_REAL_DATE + 1 hours);
     }
 
     function test_refill_nativeCoin() public {
@@ -130,9 +230,99 @@ contract PocketModuleTest is SafeTestBase {
         pockets.refill(address(safe), id);
     }
 
+    function test_refill_aTokenAnsweringAnythingButOneWordReverts() public {
+        // "True" in one byte or in two words is not an ERC-20 answer; only nothing at all, or one word, is taken.
+        uint256[3] memory sizes = [uint256(1), 31, 64];
+        for (uint256 i; i < sizes.length; ++i) {
+            OddAnswerToken token = new OddAnswerToken(sizes[i]);
+            bytes32 id = keccak256(abi.encode("odd-answer", sizes[i]));
+            _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (id, agent, address(token), 5e6, DAY)));
+            vm.expectRevert(PocketModule.TransferFailed.selector);
+            pockets.refill(address(safe), id);
+        }
+        // The same token answering one word of true is accepted.
+        OddAnswerToken plain = new OddAnswerToken(32);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(plain), 5e6, DAY)));
+        assertEq(pockets.refill(address(safe), ID), 5e6);
+    }
+
     function test_refill_unknownPocketReverts() public {
         vm.expectRevert(PocketModule.UnknownPocket.selector);
         pockets.refill(address(safe), keccak256("nope"));
+    }
+
+    function test_removePocket_endsItsRefills() public {
+        assertEq(pockets.refill(address(safe), ID), CAP);
+        _spend(40e6);
+
+        // Like setPocket, removePocket only reaches the caller's own pockets: the agent, a guardian or a stranger
+        // has none under this id.
+        address[3] memory others = [agent, guardian, makeAddr("stranger")];
+        for (uint256 i; i < others.length; ++i) {
+            vm.prank(others[i]);
+            vm.expectRevert(PocketModule.UnknownPocket.selector);
+            pockets.removePocket(ID);
+        }
+        assertEq(pockets.getPocket(address(safe), ID).agent, agent);
+
+        vm.expectEmit(address(pockets));
+        emit PocketModule.PocketRemoved(address(safe), ID);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.removePocket, (ID)));
+        assertEq(pockets.getPocket(address(safe), ID).agent, address(0));
+        assertEq(pockets.getPocket(address(safe), ID).cap, 0);
+        assertEq(pockets.refillable(address(safe), ID), 0);
+        vm.expectRevert(PocketModule.UnknownPocket.selector);
+        pockets.refill(address(safe), ID);
+        // Removing stops the top-ups; what the agent already holds stays with the agent.
+        assertEq(usdc.balanceOf(agent), CAP - 40e6);
+
+        vm.prank(address(safe));
+        vm.expectRevert(PocketModule.UnknownPocket.selector);
+        pockets.removePocket(ID);
+    }
+
+    function test_removePocket_alsoDropsItsFreeze() public {
+        vm.prank(guardian);
+        pockets.freezePocket(address(safe), ID);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.removePocket, (ID)));
+        // Setting a pocket again under the same id is a new pocket, by the Safe's full threshold: not frozen.
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(usdc), CAP, DAY)));
+        assertFalse(pockets.getPocket(address(safe), ID).frozen);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+    }
+
+    function test_setPocket_replacingStartsAFreshWindow() public {
+        vm.warp(A_REAL_DATE);
+        pockets.refill(address(safe), ID);
+        _spend(CAP);
+        assertEq(pockets.refill(address(safe), ID), 0, "this window's budget is used");
+
+        // Half a day in, the Safe sets the pocket again: its budget counts from the next top-up.
+        uint256 reset = A_REAL_DATE + DAY / 2;
+        vm.warp(reset);
+        vm.expectEmit(address(pockets));
+        emit PocketModule.PocketSet(address(safe), ID, agent, address(usdc), CAP, DAY);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(usdc), CAP, DAY)));
+        assertEq(pockets.getPocket(address(safe), ID).toppedUp, 0);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, 0);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+        assertEq(pockets.getPocket(address(safe), ID).windowStart, reset);
+        _spend(CAP);
+
+        // The window the pocket was in before would end here; the new one runs a full period from its first top-up.
+        vm.warp(A_REAL_DATE + DAY);
+        assertEq(pockets.refill(address(safe), ID), 0);
+        vm.warp(reset + DAY);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+    }
+
+    function test_setPocket_keepsAFrozenPocketFrozen() public {
+        vm.prank(guardian);
+        pockets.freezePocket(address(safe), ID);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (ID, agent, address(usdc), CAP / 2, DAY)));
+        assertTrue(pockets.getPocket(address(safe), ID).frozen);
+        vm.expectRevert(PocketModule.Frozen.selector);
+        pockets.refill(address(safe), ID);
     }
 
     function test_setPocket_onlyWritesTheCallersOwnPockets() public {
@@ -173,9 +363,32 @@ contract PocketModuleTest is SafeTestBase {
         assertLe(safeBefore - usdc.balanceOf(address(safe)), CAP);
     }
 
+    function testFuzz_noWindowLetsOutMoreThanTheCap(uint256[12] memory spends, uint256[12] memory waits) public {
+        vm.warp(A_REAL_DATE);
+        usdc.mint(address(safe), 1_000e6); // enough for a top-up in every window these waits can reach
+        // The windows as the top-ups themselves define them: one opens with the first top-up after the last ended.
+        uint256 windowStart;
+        uint256 inWindow;
+        for (uint256 i; i < spends.length; ++i) {
+            uint256 amount = pockets.refill(address(safe), ID);
+            if (amount > 0) {
+                uint256 nowIs = vm.getBlockTimestamp();
+                if (windowStart == 0 || nowIs >= windowStart + DAY) (windowStart, inWindow) = (nowIs, 0);
+                inWindow += amount;
+                assertLe(inWindow, CAP, "top-ups within one window");
+            }
+            uint256 balance = usdc.balanceOf(agent);
+            assertLe(balance, CAP);
+            if (balance > 0) _spend(bound(spends[i], 0, balance));
+            vm.warp(vm.getBlockTimestamp() + bound(waits[i], 0, 20 hours));
+        }
+    }
+
     // ----- freezing ----------------------------------------------------------------------------------------
 
     function test_freeze_byGuardianStopsRefills() public {
+        vm.expectEmit(address(pockets));
+        emit PocketModule.SafeFrozen(address(safe), guardian);
         vm.prank(guardian);
         pockets.freeze(address(safe));
         assertTrue(pockets.safeFrozen(address(safe)));
@@ -191,6 +404,8 @@ contract PocketModuleTest is SafeTestBase {
     }
 
     function test_freezePocket_byItsOwnAgent() public {
+        vm.expectEmit(address(pockets));
+        emit PocketModule.PocketFrozen(address(safe), ID, agent);
         vm.prank(agent);
         pockets.freezePocket(address(safe), ID);
         vm.expectRevert(PocketModule.Frozen.selector);
@@ -201,6 +416,90 @@ contract PocketModuleTest is SafeTestBase {
         pockets.freezePocket(address(safe), ID);
     }
 
+    function test_freezePocket_unknownPocketReverts() public {
+        vm.prank(guardian);
+        vm.expectRevert(PocketModule.UnknownPocket.selector);
+        pockets.freezePocket(address(safe), keccak256("nope"));
+    }
+
+    function test_unfreezePocket_onlyThroughTheSafe() public {
+        vm.prank(agent);
+        pockets.freezePocket(address(safe), ID);
+        assertTrue(pockets.getPocket(address(safe), ID).frozen);
+
+        // Whoever may freeze the pocket may not lift the freeze: unfreezePocket only reaches the caller's own
+        // pockets, and neither the agent nor a guardian has one under this id.
+        address[2] memory others = [agent, guardian];
+        for (uint256 i; i < others.length; ++i) {
+            vm.prank(others[i]);
+            vm.expectRevert(PocketModule.UnknownPocket.selector);
+            pockets.unfreezePocket(ID);
+        }
+        assertTrue(pockets.getPocket(address(safe), ID).frozen);
+
+        vm.expectEmit(address(pockets));
+        emit PocketModule.PocketUnfrozen(address(safe), ID);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.unfreezePocket, (ID)));
+        assertFalse(pockets.getPocket(address(safe), ID).frozen);
+        assertEq(pockets.refill(address(safe), ID), CAP);
+    }
+
+    function test_aPocketsFreezeAndTheSafesAreLiftedSeparately() public {
+        vm.startPrank(guardian);
+        pockets.freezePocket(address(safe), ID);
+        pockets.freeze(address(safe));
+        vm.stopPrank();
+
+        // Lifting the pocket's freeze leaves the Safe-wide one...
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.unfreezePocket, (ID)));
+        assertTrue(pockets.safeFrozen(address(safe)));
+        vm.expectRevert(PocketModule.Frozen.selector);
+        pockets.refill(address(safe), ID);
+
+        // ...and lifting the Safe-wide freeze leaves a frozen pocket frozen.
+        vm.prank(guardian);
+        pockets.freezePocket(address(safe), ID);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.unfreeze, ()));
+        assertFalse(pockets.safeFrozen(address(safe)));
+        vm.expectRevert(PocketModule.Frozen.selector);
+        pockets.refill(address(safe), ID);
+
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.unfreezePocket, (ID)));
+        assertEq(pockets.refill(address(safe), ID), CAP);
+    }
+
+    function test_setGuardian_rejectsTheZeroAddress() public {
+        vm.prank(address(safe));
+        vm.expectRevert(PocketModule.InvalidConfig.selector);
+        pockets.setGuardian(address(0), true);
+    }
+
+    function test_aGuardianTheSafeDroppedNoLongerFreezes() public {
+        // Signed while it still was a guardian, and not yet sent.
+        uint256 earlier = vm.getBlockTimestamp() + 1 hours;
+        bytes memory signedEarlier = _ecdsa(guardianKey, pockets.freezeDigest(address(safe), earlier));
+
+        vm.expectEmit(address(pockets));
+        emit PocketModule.GuardianSet(address(safe), guardian, false);
+        _asSafe(address(pockets), abi.encodeCall(PocketModule.setGuardian, (guardian, false)));
+        assertFalse(pockets.isGuardian(address(safe), guardian));
+        vm.startPrank(guardian);
+        vm.expectRevert(PocketModule.NotAuthorized.selector);
+        pockets.freeze(address(safe));
+        vm.expectRevert(PocketModule.NotAuthorized.selector);
+        pockets.freezePocket(address(safe), ID);
+        vm.stopPrank();
+
+        // Nor does its signature, whether signed while it was a guardian or after.
+        vm.expectRevert(PocketModule.NotAuthorized.selector);
+        pockets.freezeBySig(address(safe), guardian, earlier, signedEarlier);
+        uint256 deadline = vm.getBlockTimestamp() + 2 hours;
+        bytes memory signedAfter = _ecdsa(guardianKey, pockets.freezeDigest(address(safe), deadline));
+        vm.expectRevert(PocketModule.NotAuthorized.selector);
+        pockets.freezeBySig(address(safe), guardian, deadline, signedAfter);
+        assertFalse(pockets.safeFrozen(address(safe)));
+    }
+
     function test_unfreeze_onlyThroughTheSafe() public {
         vm.prank(guardian);
         pockets.freeze(address(safe));
@@ -208,6 +507,8 @@ contract PocketModuleTest is SafeTestBase {
         pockets.unfreeze(); // only touches the guardian's own (empty) config
         assertTrue(pockets.safeFrozen(address(safe)));
 
+        vm.expectEmit(address(pockets));
+        emit PocketModule.SafeUnfrozen(address(safe));
         _asSafe(address(pockets), abi.encodeCall(PocketModule.unfreeze, ()));
         assertFalse(pockets.safeFrozen(address(safe)));
         assertEq(pockets.freezeNonce(address(safe)), 1);
@@ -217,7 +518,12 @@ contract PocketModuleTest is SafeTestBase {
     function test_freezeBySig_eoaGuardian() public {
         uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         bytes32 digest = pockets.freezeDigest(address(safe), deadline);
-        pockets.freezeBySig(address(safe), guardian, deadline, _ecdsa(guardianKey, digest));
+        bytes memory signature = _ecdsa(guardianKey, digest);
+        // The event names the guardian that signed, not whoever relayed the signature.
+        vm.expectEmit(address(pockets));
+        emit PocketModule.SafeFrozen(address(safe), guardian);
+        vm.prank(makeAddr("relayer"));
+        pockets.freezeBySig(address(safe), guardian, deadline, signature);
         assertTrue(pockets.safeFrozen(address(safe)));
     }
 
@@ -249,6 +555,10 @@ contract PocketModuleTest is SafeTestBase {
         vm.warp(deadline + 1);
         vm.expectRevert(PocketModule.SignatureExpired.selector);
         pockets.freezeBySig(address(safe), guardian, deadline, sig);
+        // It was good to the deadline's own second.
+        vm.warp(deadline);
+        pockets.freezeBySig(address(safe), guardian, deadline, sig);
+        assertTrue(pockets.safeFrozen(address(safe)));
 
         (address other, uint256 otherKey) = makeAddrAndKey("other");
         deadline = vm.getBlockTimestamp() + 1 hours;

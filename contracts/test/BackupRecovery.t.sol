@@ -534,6 +534,28 @@ contract BackupRecoveryTest is HybridVaultBase {
         assertTrue(safe.isOwner(address(pqOwner)));
     }
 
+    function test_cancellingNeedsARecoveryToCancel() public {
+        vm.prank(address(safe));
+        vm.expectRevert(EscapeHatchModule.NotPending.selector);
+        hatch.cancelRecovery();
+    }
+
+    function test_aRecoveryDoesNotRunOnceTheLostKeyIsNoLongerAnOwner() public {
+        _startRecovery();
+        // Both keys take the PQOwner out of the Safe by hand; the escape hatch still names it.
+        bytes memory remove =
+            abi.encodeWithSignature("removeOwner(address,address,uint256)", alice, address(pqOwner), 1);
+        assertTrue(_execHybrid(address(safe), 0, remove));
+
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
+        // There is no owner left for the backup to take the place of.
+        vm.expectRevert(EscapeHatchModule.InvalidConfig.selector);
+        hatch.executeRecovery(address(safe));
+        assertFalse(safe.isOwner(address(backup)));
+        assertEq(safe.getOwners().length, 1);
+        assertEq(_pendingRecovery(), vm.getBlockTimestamp(), "still pending: nothing was changed");
+    }
+
     function test_vaultSetupNamesTheBackupAtBirth() public {
         address[] memory owners = new address[](2);
         owners[0] = alice;

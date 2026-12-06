@@ -14,6 +14,19 @@ import {VaultSetup} from "../src/VaultSetup.sol";
 import {SlhDsaSha2_128sVerifier} from "../src/verifiers/SlhDsaSha2_128sVerifier.sol";
 import {SafeTestBase} from "./utils/SafeTestBase.sol";
 
+/// @dev An escape hatch without the real one's checks: it names whichever owner it is told to.
+contract PermissiveHatch {
+    mapping(address safe => address) internal _named;
+
+    function configure(address pqOwner, uint32) external {
+        _named[msg.sender] = pqOwner;
+    }
+
+    function configs(address safe) external view returns (address, uint32, uint64, uint64) {
+        return (_named[safe], 0, 0, 0);
+    }
+}
+
 /// @notice A treasury multisig: three ECDSA owners and a PQOwner, threshold 3, on Safe v1.4.1. Without PQGuard the
 ///         three ECDSA keys meet the threshold on their own, so a quantum attacker who derives them owns the vault;
 ///         with it, every Safe transaction must count the PQOwner's SLH-DSA signature.
@@ -135,6 +148,50 @@ contract PQGuardTest is SafeTestBase {
         bytes memory signatures = _sigs(_txHash(safe, bob, 1 ether, ""), 3, true);
         _requiresPq(address(pqOwner));
         _exec(safe, bob, 1 ether, "", signatures);
+    }
+
+    /// @dev One entry of a Safe signature blob: r, s and v.
+    function _entry(uint256 r, uint256 s, uint8 v) internal pure returns (bytes memory) {
+        return abi.encodePacked(r, s, v);
+    }
+
+    /// @dev What the Safe asks of the guard before a transaction, with these signatures.
+    function _guardChecks(bytes memory signatures) internal {
+        vm.prank(address(safe));
+        guard.checkTransaction(
+            bob, 0, "", uint8(0), 0, 0, 0, address(0), payable(address(0)), signatures, address(this)
+        );
+    }
+
+    function test_onlyAContractSignatureAmongTheFirstThresholdCounts() public {
+        uint256 pq = uint256(uint160(address(pqOwner)));
+        bytes memory ecdsa = _entry(1, 1, 27);
+        // The guard reads the blob after the Safe has checked it, so here the blob alone decides. The PQOwner's
+        // address in r with v = 0 is a contract signature, the only kind the PQOwner can give.
+        _guardChecks(bytes.concat(ecdsa, ecdsa, _entry(pq, 195, 0)));
+        _guardChecks(bytes.concat(_entry(pq, 195, 0), ecdsa, ecdsa));
+
+        // v = 1 would be a hash the owner approved on chain, v = 27 or 28 an ECDSA signature: not the PQOwner's.
+        uint8[3] memory others = [1, 27, 28];
+        for (uint256 i; i < others.length; ++i) {
+            bytes memory signatures = bytes.concat(ecdsa, ecdsa, _entry(pq, 195, others[i]));
+            _requiresPq(address(pqOwner));
+            this.guardChecks(signatures);
+        }
+        // An entry after the first three (the threshold) was not checked by the Safe.
+        bytes memory late = bytes.concat(ecdsa, ecdsa, ecdsa, _entry(pq, 260, 0));
+        _requiresPq(address(pqOwner));
+        this.guardChecks(late);
+        // A blob too short for three entries does not hold the three the Safe checks, whatever its tail looks like.
+        bytes memory short = bytes.concat(ecdsa, ecdsa, abi.encodePacked(pq, uint64(0)));
+        _requiresPq(address(pqOwner));
+        this.guardChecks(short);
+        _requiresPq(address(pqOwner));
+        this.guardChecks("");
+    }
+
+    function guardChecks(bytes memory signatures) external {
+        _guardChecks(signatures);
     }
 
     function test_removingTheGuardNeedsThePqKey() public {
@@ -362,6 +419,56 @@ contract PQGuardTest is SafeTestBase {
         _expectCallRevert(abi.encodeWithSelector(EscapeHatchModule.InvalidConfig.selector)); // the hatch refuses it
         _exec(safe, address(hatch), 0, repoint, signatures);
         assertEq(guard.pqOwnerOf(address(safe)), address(pqOwner));
+    }
+
+    /// @dev A treasury whose last owner is `pqOwner_`, on an escape hatch that checks nothing and a guard bound to it.
+    function createOnPermissiveHatch(PermissiveHatch hatch_, PQGuard guard_, address pqOwner_) external returns (Safe) {
+        address[] memory owners = _owners();
+        owners[3] = pqOwner_;
+        bytes memory setupData = abi.encodeCall(
+            VaultSetup.setup,
+            (
+                pockets,
+                EscapeHatchModule(address(hatch_)),
+                pqOwner_,
+                ESCAPE_DELAY,
+                address(0),
+                new address[](0),
+                address(guard_)
+            )
+        );
+        return _createSafe(owners, 3, address(vaultSetup), setupData);
+    }
+
+    // The real escape hatch refuses to name an owner that cannot sign (the test above). VaultSetup and the guard
+    // check for themselves all the same, should they ever be given an escape hatch that does not.
+
+    function test_vaultSetupRefusesAPqOwnerThatCannotSignWhateverTheEscapeHatchAllows() public {
+        PermissiveHatch permissive = new PermissiveHatch();
+        PQGuard lone = new PQGuard(address(permissive));
+        // An EIP-7702 delegation: it has code, and an ECDSA key decides what that code is.
+        address delegated = makeAddr("delegated");
+        vm.etch(delegated, abi.encodePacked(hex"ef0100", address(pqOwner)));
+        vm.expectRevert();
+        this.createOnPermissiveHatch(permissive, lone, delegated);
+        // With a PQOwner that can sign, the same setup goes through: nothing else stood in the way.
+        Safe treasury = this.createOnPermissiveHatch(permissive, lone, address(pqOwner));
+        assertEq(lone.pqOwnerOf(address(treasury)), address(pqOwner));
+        assertEq(address(uint160(uint256(vm.load(address(treasury), GUARD_SLOT)))), address(lone));
+    }
+
+    function test_theGuardRefusesAPqOwnerThatCannotSignWhateverTheEscapeHatchAllows() public {
+        PermissiveHatch permissive = new PermissiveHatch();
+        PQGuard lone = new PQGuard(address(permissive));
+        Safe treasury = this.createOnPermissiveHatch(permissive, lone, address(pqOwner));
+
+        // The full quorum, PQ key included, points the escape hatch at an ECDSA owner. This hatch lets it; the
+        // guard does not, or the Safe would wait for a post-quantum signature that nobody can give.
+        bytes memory repoint = abi.encodeCall(PermissiveHatch.configure, (signers[0], ESCAPE_DELAY));
+        bytes memory signatures = _sigs(_txHash(treasury, address(permissive), 0, repoint), 2, true);
+        vm.expectRevert(abi.encodeWithSelector(PQGuard.PQOwnerCannotSign.selector, signers[0]));
+        _exec(treasury, address(permissive), 0, repoint, signatures);
+        assertEq(lone.pqOwnerOf(address(treasury)), address(pqOwner));
     }
 
     function test_constructorWantsAnEscapeHatchContract() public {

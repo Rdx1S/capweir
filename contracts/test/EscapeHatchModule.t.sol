@@ -101,6 +101,28 @@ contract EscapeHatchModuleTest is HybridVaultBase {
         hatch.initiate(address(safe), deadline, sig);
     }
 
+    function test_initiateNeedsAConfiguredSafe() public {
+        vm.expectRevert(EscapeHatchModule.NotConfigured.selector);
+        hatch.initiate(makeAddr("a-safe-that-never-configured"), vm.getBlockTimestamp() + 1 hours, "");
+    }
+
+    function test_aMigrationDoesNotRunOnceThePqOwnerIsNoLongerAnOwner() public {
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
+        hatch.initiate(address(safe), deadline, _initiateSig(deadline));
+        // Both keys take the PQOwner out of the Safe by hand; the escape hatch still names it.
+        bytes memory remove =
+            abi.encodeWithSignature("removeOwner(address,address,uint256)", alice, address(pqOwner), 1);
+        assertTrue(_execHybrid(address(safe), 0, remove));
+        assertFalse(safe.isOwner(address(pqOwner)));
+
+        vm.warp(vm.getBlockTimestamp() + ESCAPE_DELAY);
+        // Executing removes every owner but the PQOwner, which is not among them any more.
+        vm.expectRevert(EscapeHatchModule.InvalidConfig.selector);
+        hatch.execute(address(safe));
+        assertTrue(safe.isOwner(alice));
+        assertEq(safe.getOwners().length, 1);
+    }
+
     function test_configureRequiresAnOwnerAndMinimumDelay() public {
         // The inner call fails, so the Safe transaction reverts (safeTxGas = 0 and gasPrice = 0).
         bytes memory invalidConfig = abi.encodeWithSelector(EscapeHatchModule.InvalidConfig.selector);

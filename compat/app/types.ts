@@ -1,7 +1,7 @@
 // What the package's declarations promise, checked by the compiler in a project without Node's types. Each line
-// marked as an expected error fails the check if it stops being one, as it would if the types of 'pq-vault-sdk'
+// marked as an expected error fails the check if it stops being one, as it would if the types of '@capweir/sdk'
 // did not resolve.
-import { type CompactPQSigner, createCompactPQSigner, pqOwnerDigest } from 'pq-vault-sdk';
+import { type CompactPQSigner, createCompactPQSigner, pqOwnerDigest } from '@capweir/sdk';
 
 const signer: CompactPQSigner = createCompactPQSigner({ workers: 2, wasm: '/signer.wasm', worker: new URL('https://example.org/worker.js') });
 // @ts-expect-error a worker location is a URL or a string

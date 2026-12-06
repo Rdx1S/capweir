@@ -87,7 +87,7 @@ A guardian freezes every pocket of a vault with an EIP-712 signature over `Freez
 PQOwner guardian signs it with the SLH-DSA key, offline:
 
 ```ts
-import { freezeDigest, signForPQOwner } from 'pq-vault-sdk'; // sdk/ in this repository
+import { freezeDigest, signForPQOwner } from '@capweir/sdk'; // sdk/ in this repository
 
 // chainId, the PocketModule address, the vault, its freeze nonce (`npm run status` shows it) and a deadline
 const hash = freezeDigest({ chainId, module: pocketModule, safe, nonce, deadline });

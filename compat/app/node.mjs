@@ -1,6 +1,6 @@
 // Node with the package in node_modules: signs and verifies on worker threads, and prints what it got.
 import { readFileSync } from 'node:fs';
-import { createCompactPQSigner, generatePQKeyPair, pqOwnerDigest } from 'pq-vault-sdk';
+import { createCompactPQSigner, generatePQKeyPair, pqOwnerDigest } from '@capweir/sdk';
 
 const key = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const signer = createCompactPQSigner();

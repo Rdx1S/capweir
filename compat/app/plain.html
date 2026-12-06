@@ -4,10 +4,10 @@
 <!-- No bundler: an import map names the package's compact entry, and the browser loads the package's files from
      node_modules as they are. That entry imports nothing outside the package. -->
 <script type="importmap">
-  { "imports": { "pq-vault-sdk/compact": "./node_modules/pq-vault-sdk/dist/compact/index.js" } }
+  { "imports": { "@capweir/sdk/compact": "./node_modules/@capweir/sdk/dist/compact/index.js" } }
 </script>
 <script type="module">
-  import { createCompactPQSigner } from 'pq-vault-sdk/compact';
+  import { createCompactPQSigner } from '@capweir/sdk/compact';
 
   window.sign = async ({ secretKey, publicKey, cache, message }) => {
     const signer = createCompactPQSigner();

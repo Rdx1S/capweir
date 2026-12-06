@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
 /// @dev Stands in for a PQOwner in tests that are not about its key: one fixed signature is good for every message,

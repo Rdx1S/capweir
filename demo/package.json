@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Capweir demo: an AI agent pays for data over x402 from a capped pocket on Base Sepolia",
+  "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=22.18"

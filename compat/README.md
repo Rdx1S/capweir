@@ -19,7 +19,7 @@ Chrome is the one installed on the machine (`CHROME_PATH` chooses another). A br
 | Used from | Tested version | Settings the project needs |
 | --- | --- | --- |
 | Node.js, from `node_modules` (`import` and `require`) | 22.18, 24.23, 26.4 | none |
-| A page without a bundler | | an import map entry for `pq-vault-sdk/compact` |
+| A page without a bundler | | an import map entry for `@capweir/sdk/compact` |
 | Vite, build and dev server | 8.4 | none |
 | webpack | 5.113 | none |
 | Rspack | 2.3 | none |
@@ -44,12 +44,12 @@ the worker is never next to the SDK's code. There the worker is a second entry p
 file, and the signer is told where both are:
 
 ```sh
-esbuild main=src/main.ts signer-worker=pq-vault-sdk/worker --bundle --format=esm --outdir=dist --loader:.wasm=file
+esbuild main=src/main.ts signer-worker=@capweir/sdk/worker --bundle --format=esm --outdir=dist --loader:.wasm=file
 ```
 
 ```ts
-import wasm from 'pq-vault-sdk/slh-dsa-sha2-128-24.wasm';
-import { createCompactPQSigner } from 'pq-vault-sdk';
+import wasm from '@capweir/sdk/slh-dsa-sha2-128-24.wasm';
+import { createCompactPQSigner } from '@capweir/sdk';
 
 const signer = createCompactPQSigner({
   wasm: new URL(wasm, import.meta.url),

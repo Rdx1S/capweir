@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Keeper and monitor for Capweir vaults: refills agent pockets, alerts on brakes and the escape hatch, relays post-quantum signatures",
+  "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=22.18"

@@ -75,7 +75,7 @@ const SITES: Record<string, () => Promise<Site>> = {
   },
   // esbuild follows no `new URL(..., import.meta.url)`: main.esbuild.ts gives the signer both locations.
   'esbuild, with the worker and wasm options': async () => {
-    const entries = ['main=main.esbuild.ts', 'signer-worker=pq-vault-sdk/worker'];
+    const entries = ['main=main.esbuild.ts', 'signer-worker=@capweir/sdk/worker'];
     const flags = ['--bundle', '--format=esm', '--target=es2022', '--outdir=dist-esbuild', '--loader:.wasm=file'];
     const output = run(bin('esbuild'), [...entries, ...flags, '--log-level=warning'], APP);
     assert.equal(output.trim(), '', 'no warning');
@@ -112,9 +112,9 @@ describe('the SDK as a package', { timeout: 900_000 }, () => {
     for (const opened of sites.values()) await (await opened.catch(() => undefined))?.close();
   });
 
-  test('packs its JavaScript, its declarations and the signer module, and nothing else', () => {
+  test('packs its JavaScript, its declarations, the signer module, its README and its license, and nothing else', () => {
     const sdk = manifest('sdk');
-    const extra = files.filter((path) => !/^(?:package\.json|wasm\/slh-dsa-sha2-128-24\.wasm|dist\/[\w/.-]+\.(?:js|d\.ts))$/.test(path));
+    const extra = files.filter((path) => !/^(?:package\.json|README\.md|LICENSE|wasm\/slh-dsa-sha2-128-24\.wasm|dist\/[\w/.-]+\.(?:js|d\.ts))$/.test(path));
     assert.deepEqual(extra, []);
     // Every path the package offers is in the tarball.
     const offered = (target: unknown): string[] =>
@@ -134,11 +134,11 @@ describe('the SDK as a package', { timeout: 900_000 }, () => {
   });
 
   test('loads with require as well: no file of it awaits at the top level', () => {
-    const script = 'console.log(typeof require("pq-vault-sdk").createCompactPQSigner, typeof require("pq-vault-sdk/compact").createCompactPQSigner)';
+    const script = 'console.log(typeof require("@capweir/sdk").createCompactPQSigner, typeof require("@capweir/sdk/compact").createCompactPQSigner)';
     assert.equal(run(process.execPath, ['--input-type=commonjs', '-e', script], APP).trim(), 'function function');
     // The worker is a file of its own, loaded by none of the others. Required on the main thread it runs and says
     // what it is; a top-level await in it, which a worker built as a classic script cannot have, would be refused.
-    const worker = exec(process.execPath, ['--input-type=commonjs', '-e', 'require("pq-vault-sdk/worker")'], APP);
+    const worker = exec(process.execPath, ['--input-type=commonjs', '-e', 'require("@capweir/sdk/worker")'], APP);
     assert.match(worker.output, /runs as a worker thread of the compact signer/);
     assert.doesNotMatch(worker.output, /ERR_REQUIRE_ASYNC_MODULE/);
   });
@@ -164,7 +164,7 @@ describe('the SDK as a package', { timeout: 900_000 }, () => {
     assert.match(packed.output, new RegExp(`the signer's worker is not next to the SDK's code \\(Cannot find module .*\\): ${whatToDo}`));
     assert.ok(!readFileSync(join(APP, 'dist-webpack-node', 'alone.cjs'), 'utf8').includes(APP), 'no path of the machine that built it');
 
-    const entries = ['main=node.bundled.mjs', 'signer-worker=pq-vault-sdk/worker'];
+    const entries = ['main=node.bundled.mjs', 'signer-worker=@capweir/sdk/worker'];
     run(bin('esbuild'), [...entries, '--outdir=dist-node', '--out-extension:.js=.mjs', '--loader:.wasm=file', ...common], APP);
     const result = JSON.parse(run(process.execPath, ['dist-node/main.mjs', key.file], APP));
     assert.equal(result.signature, key.expected);

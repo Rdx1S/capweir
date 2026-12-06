@@ -25,7 +25,7 @@ A fork of Base Sepolia with the x402 facilitator logic running in-process:
 
 ```sh
 (cd ../contracts && forge build)
-(cd ../keeper && npm install)
+(cd ../sdk && npm install) && (cd ../keeper && npm install)   # the demo runs the SDK and the keeper from their folders
 npm install
 npm run init          # writes demo/.env with fresh testnet keys
 npm run fork          # terminal 1: anvil fork of Base Sepolia

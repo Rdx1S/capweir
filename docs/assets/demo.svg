@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 890 532" width="890" height="532" role="img" aria-labelledby="title">
+<title id="title">A recorded run of the Capweir demo: a Safe vault with an ECDSA and a post-quantum key gives an AI agent a capped pocket; the agent pays for data over x402 until its window's budget runs out, the keeper refills it in the next window, and the owner freezes everything with the post-quantum key alone.</title>
+<style>
+text{font:13px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;fill:#d7ddf5;white-space:pre}
+.t{opacity:0;animation-duration:23.34s;animation-iteration-count:infinite;animation-timing-function:step-end}
+.scroll{animation:scroll 23.34s linear infinite}
+.b{font-weight:700}.d{fill:#7d89b0}.g{fill:#3ddc97}.r{fill:#ff6b81}.y{fill:#ffc145}.cy{fill:#5ed7ff}
+.cursor{fill:#5ed7ff;animation:blink 1s step-end infinite}
+@keyframes blink{50%{opacity:0}}
+@keyframes c0{0%{opacity:0}1.286%{opacity:1}100%{opacity:1}}
+@keyframes c1{0%{opacity:0}1.521%{opacity:1}100%{opacity:1}}
+@keyframes c2{0%{opacity:0}1.757%{opacity:1}100%{opacity:1}}
+@keyframes c3{0%{opacity:0}1.993%{opacity:1}100%{opacity:1}}
+@keyframes c4{0%{opacity:0}2.228%{opacity:1}100%{opacity:1}}
+@keyframes c5{0%{opacity:0}2.464%{opacity:1}100%{opacity:1}}
+@keyframes c6{0%{opacity:0}2.700%{opacity:1}100%{opacity:1}}
+@keyframes c7{0%{opacity:0}2.935%{opacity:1}100%{opacity:1}}
+@keyframes c8{0%{opacity:0}3.171%{opacity:1}100%{opacity:1}}
+@keyframes c9{0%{opacity:0}3.407%{opacity:1}100%{opacity:1}}
+@keyframes c10{0%{opacity:0}3.642%{opacity:1}100%{opacity:1}}
+@keyframes c11{0%{opacity:0}3.878%{opacity:1}100%{opacity:1}}
+@keyframes c12{0%{opacity:0}4.114%{opacity:1}100%{opacity:1}}
+@keyframes c13{0%{opacity:0}4.349%{opacity:1}100%{opacity:1}}
+@keyframes c14{0%{opacity:0}4.585%{opacity:1}100%{opacity:1}}
+@keyframes c15{0%{opacity:0}4.821%{opacity:1}100%{opacity:1}}
+@keyframes c16{0%{opacity:0}5.056%{opacity:1}100%{opacity:1}}
+@keyframes c17{0%{opacity:0}5.292%{opacity:1}100%{opacity:1}}
+@keyframes e0{0%{opacity:0}7.649%{opacity:1}100%{opacity:1}}
+@keyframes e1{0%{opacity:0}7.842%{opacity:1}100%{opacity:1}}
+@keyframes e2{0%{opacity:0}9.059%{opacity:1}100%{opacity:1}}
+@keyframes e3{0%{opacity:0}11.844%{opacity:1}100%{opacity:1}}
+@keyframes e4{0%{opacity:0}15.700%{opacity:1}100%{opacity:1}}
+@keyframes e5{0%{opacity:0}16.356%{opacity:1}100%{opacity:1}}
+@keyframes e6{0%{opacity:0}17.016%{opacity:1}100%{opacity:1}}
+@keyframes e7{0%{opacity:0}17.624%{opacity:1}100%{opacity:1}}
+@keyframes e8{0%{opacity:0}18.237%{opacity:1}100%{opacity:1}}
+@keyframes e9{0%{opacity:0}20.033%{opacity:1}100%{opacity:1}}
+@keyframes e10{0%{opacity:0}20.225%{opacity:1}100%{opacity:1}}
+@keyframes e11{0%{opacity:0}20.418%{opacity:1}100%{opacity:1}}
+@keyframes e12{0%{opacity:0}23.336%{opacity:1}100%{opacity:1}}
+@keyframes e13{0%{opacity:0}23.529%{opacity:1}100%{opacity:1}}
+@keyframes e14{0%{opacity:0}23.722%{opacity:1}100%{opacity:1}}
+@keyframes e15{0%{opacity:0}26.507%{opacity:1}100%{opacity:1}}
+@keyframes e16{0%{opacity:0}30.364%{opacity:1}100%{opacity:1}}
+@keyframes e17{0%{opacity:0}30.557%{opacity:1}100%{opacity:1}}
+@keyframes e18{0%{opacity:0}30.749%{opacity:1}100%{opacity:1}}
+@keyframes e19{0%{opacity:0}30.942%{opacity:1}100%{opacity:1}}
+@keyframes e20{0%{opacity:0}33.728%{opacity:1}100%{opacity:1}}
+@keyframes e21{0%{opacity:0}33.920%{opacity:1}100%{opacity:1}}
+@keyframes e22{0%{opacity:0}34.482%{opacity:1}100%{opacity:1}}
+@keyframes e23{0%{opacity:0}37.267%{opacity:1}100%{opacity:1}}
+@keyframes e24{0%{opacity:0}39.422%{opacity:1}100%{opacity:1}}
+@keyframes e25{0%{opacity:0}39.422%{opacity:1}100%{opacity:1}}
+@keyframes e26{0%{opacity:0}39.615%{opacity:1}100%{opacity:1}}
+@keyframes e27{0%{opacity:0}42.126%{opacity:1}100%{opacity:1}}
+@keyframes e28{0%{opacity:0}42.880%{opacity:1}100%{opacity:1}}
+@keyframes e29{0%{opacity:0}43.613%{opacity:1}100%{opacity:1}}
+@keyframes e30{0%{opacity:0}44.247%{opacity:1}100%{opacity:1}}
+@keyframes e31{0%{opacity:0}44.440%{opacity:1}100%{opacity:1}}
+@keyframes e32{0%{opacity:0}45.109%{opacity:1}100%{opacity:1}}
+@keyframes e33{0%{opacity:0}45.109%{opacity:1}100%{opacity:1}}
+@keyframes e34{0%{opacity:0}45.109%{opacity:1}100%{opacity:1}}
+@keyframes e35{0%{opacity:0}45.301%{opacity:1}100%{opacity:1}}
+@keyframes e36{0%{opacity:0}48.087%{opacity:1}100%{opacity:1}}
+@keyframes e37{0%{opacity:0}51.943%{opacity:1}52.929%{opacity:0}100%{opacity:0}}
+@keyframes e38{0%{opacity:0}52.929%{opacity:1}53.914%{opacity:0}100%{opacity:0}}
+@keyframes e39{0%{opacity:0}53.914%{opacity:1}54.900%{opacity:0}100%{opacity:0}}
+@keyframes e40{0%{opacity:0}54.900%{opacity:1}55.886%{opacity:0}100%{opacity:0}}
+@keyframes e41{0%{opacity:0}55.886%{opacity:1}56.871%{opacity:0}100%{opacity:0}}
+@keyframes e42{0%{opacity:0}56.871%{opacity:1}57.857%{opacity:0}100%{opacity:0}}
+@keyframes e43{0%{opacity:0}57.857%{opacity:1}58.842%{opacity:0}100%{opacity:0}}
+@keyframes e44{0%{opacity:0}58.842%{opacity:1}59.828%{opacity:0}100%{opacity:0}}
+@keyframes e45{0%{opacity:0}59.828%{opacity:1}60.813%{opacity:0}100%{opacity:0}}
+@keyframes e46{0%{opacity:0}60.813%{opacity:1}61.799%{opacity:0}100%{opacity:0}}
+@keyframes e47{0%{opacity:0}62.060%{opacity:1}100%{opacity:1}}
+@keyframes e48{0%{opacity:0}62.253%{opacity:1}100%{opacity:1}}
+@keyframes e49{0%{opacity:0}62.253%{opacity:1}100%{opacity:1}}
+@keyframes e50{0%{opacity:0}62.964%{opacity:1}100%{opacity:1}}
+@keyframes e51{0%{opacity:0}63.157%{opacity:1}100%{opacity:1}}
+@keyframes e52{0%{opacity:0}65.942%{opacity:1}100%{opacity:1}}
+@keyframes e53{0%{opacity:0}69.799%{opacity:1}100%{opacity:1}}
+@keyframes e54{0%{opacity:0}69.992%{opacity:1}100%{opacity:1}}
+@keyframes e55{0%{opacity:0}70.185%{opacity:1}100%{opacity:1}}
+@keyframes e56{0%{opacity:0}70.185%{opacity:1}100%{opacity:1}}
+@keyframes e57{0%{opacity:0}70.378%{opacity:1}100%{opacity:1}}
+@keyframes e58{0%{opacity:0}70.570%{opacity:1}100%{opacity:1}}
+@keyframes e59{0%{opacity:0}70.763%{opacity:1}100%{opacity:1}}
+@keyframes e60{0%{opacity:0}71.479%{opacity:1}100%{opacity:1}}
+@keyframes e61{0%{opacity:0}72.126%{opacity:1}100%{opacity:1}}
+@keyframes e62{0%{opacity:0}72.726%{opacity:1}100%{opacity:1}}
+@keyframes e63{0%{opacity:0}72.919%{opacity:1}100%{opacity:1}}
+@keyframes e64{0%{opacity:0}72.919%{opacity:1}100%{opacity:1}}
+@keyframes e65{0%{opacity:0}72.919%{opacity:1}100%{opacity:1}}
+@keyframes e66{0%{opacity:0}73.111%{opacity:1}100%{opacity:1}}
+@keyframes e67{0%{opacity:0}73.111%{opacity:1}100%{opacity:1}}
+@keyframes e68{0%{opacity:0}73.304%{opacity:1}100%{opacity:1}}
+@keyframes e69{0%{opacity:0}76.089%{opacity:1}100%{opacity:1}}
+@keyframes e70{0%{opacity:0}76.282%{opacity:1}100%{opacity:1}}
+@keyframes e71{0%{opacity:0}76.475%{opacity:1}100%{opacity:1}}
+@keyframes e72{0%{opacity:0}76.668%{opacity:1}100%{opacity:1}}
+@keyframes e73{0%{opacity:0}76.668%{opacity:1}100%{opacity:1}}
+@keyframes e74{0%{opacity:0}76.861%{opacity:1}100%{opacity:1}}
+@keyframes done{0%{opacity:0}78.575%{opacity:1}100%{opacity:1}}
+@keyframes scroll{0%{transform:translateY(0)}37.267%{transform:translateY(0px)}37.653%{transform:translateY(-19px)}39.422%{transform:translateY(-19px)}39.808%{transform:translateY(-38px)}39.422%{transform:translateY(-38px)}39.808%{transform:translateY(-57px)}39.615%{transform:translateY(-57px)}40.001%{transform:translateY(-76px)}42.126%{transform:translateY(-76px)}42.512%{transform:translateY(-95px)}42.880%{transform:translateY(-95px)}43.266%{transform:translateY(-114px)}43.613%{transform:translateY(-114px)}43.999%{transform:translateY(-133px)}44.247%{transform:translateY(-133px)}44.633%{transform:translateY(-152px)}44.440%{transform:translateY(-152px)}44.826%{transform:translateY(-171px)}45.109%{transform:translateY(-171px)}45.494%{transform:translateY(-190px)}45.109%{transform:translateY(-190px)}45.494%{transform:translateY(-209px)}45.109%{transform:translateY(-209px)}45.494%{transform:translateY(-228px)}45.301%{transform:translateY(-228px)}45.687%{transform:translateY(-247px)}48.087%{transform:translateY(-247px)}48.472%{transform:translateY(-266px)}51.943%{transform:translateY(-266px)}52.329%{transform:translateY(-285px)}62.253%{transform:translateY(-285px)}62.639%{transform:translateY(-304px)}62.253%{transform:translateY(-304px)}62.639%{transform:translateY(-323px)}62.964%{transform:translateY(-323px)}63.350%{transform:translateY(-342px)}63.157%{transform:translateY(-342px)}63.543%{transform:translateY(-361px)}65.942%{transform:translateY(-361px)}66.328%{transform:translateY(-380px)}69.799%{transform:translateY(-380px)}70.185%{transform:translateY(-399px)}69.992%{transform:translateY(-399px)}70.378%{transform:translateY(-418px)}70.185%{transform:translateY(-418px)}70.570%{transform:translateY(-437px)}70.185%{transform:translateY(-437px)}70.570%{transform:translateY(-456px)}70.378%{transform:translateY(-456px)}70.763%{transform:translateY(-475px)}70.570%{transform:translateY(-475px)}70.956%{transform:translateY(-494px)}70.763%{transform:translateY(-494px)}71.149%{transform:translateY(-513px)}71.479%{transform:translateY(-513px)}71.864%{transform:translateY(-532px)}72.126%{transform:translateY(-532px)}72.511%{transform:translateY(-551px)}72.726%{transform:translateY(-551px)}73.111%{transform:translateY(-570px)}72.919%{transform:translateY(-570px)}73.304%{transform:translateY(-589px)}72.919%{transform:translateY(-589px)}73.304%{transform:translateY(-608px)}72.919%{transform:translateY(-608px)}73.304%{transform:translateY(-627px)}73.111%{transform:translateY(-627px)}73.497%{transform:translateY(-646px)}73.111%{transform:translateY(-646px)}73.497%{transform:translateY(-665px)}73.304%{transform:translateY(-665px)}73.690%{transform:translateY(-684px)}76.089%{transform:translateY(-684px)}76.475%{transform:translateY(-703px)}76.282%{transform:translateY(-703px)}76.668%{transform:translateY(-722px)}76.475%{transform:translateY(-722px)}76.861%{transform:translateY(-741px)}76.668%{transform:translateY(-741px)}77.054%{transform:translateY(-760px)}76.668%{transform:translateY(-760px)}77.054%{transform:translateY(-779px)}76.861%{transform:translateY(-779px)}77.246%{transform:translateY(-798px)}78.575%{transform:translateY(-798px)}78.960%{transform:translateY(-817px)}100%{transform:translateY(-817px)}}
+</style>
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d1328"/><stop offset="1" stop-color="#080d1b"/></linearGradient>
+<clipPath id="screen"><rect x="0" y="57" width="890" height="462"/></clipPath>
+</defs>
+<rect x="0.5" y="0.5" width="889" height="531" rx="12" fill="url(#bg)" stroke="#232c4d"/>
+<path d="M0.5 38H889.5" stroke="#1c2443"/>
+<circle cx="22" cy="19" r="6" fill="#ff5f57"/><circle cx="42" cy="19" r="6" fill="#febc2e"/><circle cx="62" cy="19" r="6" fill="#28c840"/>
+<text x="445" y="23.5" text-anchor="middle" class="d" style="font-size:12px">capweir/demo · local Base Sepolia fork · recorded run, pauses shortened</text>
+<g clip-path="url(#screen)"><g class="scroll">
+<text x="22" y="73"><tspan class="cy b">$ </tspan><tspan style="animation-name:c0" class="t">n</tspan><tspan style="animation-name:c1" class="t">p</tspan><tspan style="animation-name:c2" class="t">m</tspan><tspan style="animation-name:c3" class="t"> </tspan><tspan style="animation-name:c4" class="t">r</tspan><tspan style="animation-name:c5" class="t">u</tspan><tspan style="animation-name:c6" class="t">n</tspan><tspan style="animation-name:c7" class="t"> </tspan><tspan style="animation-name:c8" class="t">d</tspan><tspan style="animation-name:c9" class="t">e</tspan><tspan style="animation-name:c10" class="t">m</tspan><tspan style="animation-name:c11" class="t">o</tspan><tspan style="animation-name:c12" class="t">:</tspan><tspan style="animation-name:c13" class="t">l</tspan><tspan style="animation-name:c14" class="t">o</tspan><tspan style="animation-name:c15" class="t">c</tspan><tspan style="animation-name:c16" class="t">a</tspan><tspan style="animation-name:c17" class="t">l</tspan></text>
+<text x="22" y="92" class="t" style="animation-name:e0">Capweir · an AI agent pays over x402 from a capped pocket; the vault root is post-quantum</text>
+<text x="22" y="111" class="t" style="animation-name:e1">    <tspan class="d">·</tspan> <tspan class="d">Base Sepolia (eip155:84532) · local fork · facilitator: in-process</tspan></text>
+<text x="22" y="130" class="t" style="animation-name:e2"></text>
+<text x="22" y="149" class="t" style="animation-name:e3"><tspan class="b cy">[1]</tspan> <tspan class="b">Vault: a Safe that needs a hardware-wallet key AND a post-quantum key</tspan></text>
+<text x="22" y="168" class="t" style="animation-name:e4">    <tspan class="d">·</tspan> <tspan class="d">deployed SlhDsaSha2_128sVerifier  0x6005…fb62</tspan></text>
+<text x="22" y="187" class="t" style="animation-name:e5">    <tspan class="d">·</tspan> <tspan class="d">deployed PocketModule             0x3fce…918b</tspan></text>
+<text x="22" y="206" class="t" style="animation-name:e6">    <tspan class="d">·</tspan> <tspan class="d">deployed EscapeHatchModule        0x9586…8125</tspan></text>
+<text x="22" y="225" class="t" style="animation-name:e7">    <tspan class="d">·</tspan> <tspan class="d">deployed VaultSetup               0xa1ff…3d3e</tspan></text>
+<text x="22" y="244" class="t" style="animation-name:e8">    <tspan class="d">·</tspan> <tspan class="d">deployed PQOwner                  0xd737…d32d</tspan></text>
+<text x="22" y="263" class="t" style="animation-name:e9">    <tspan class="d">·</tspan> <tspan class="d">created Safe vault           0xAE4c…B6B2</tspan></text>
+<text x="22" y="282" class="t" style="animation-name:e10">    <tspan class="g">✔︎</tspan> Safe 0xAE4c…B6B2</text>
+<text x="22" y="301" class="t" style="animation-name:e11">    <tspan class="d">·</tspan> <tspan class="d">owners: ECDSA 0xD8AE…5E21 + PQOwner 0xd737…d32d (SLH-DSA-SHA2-128s, FIPS 205) · threshold 2</tspan></text>
+<text x="22" y="320" class="t" style="animation-name:e12">    <tspan class="g">✔︎</tspan> vault funded with $0.50 USDC · 0xa304b1f0…fed7 (local fork)</text>
+<text x="22" y="339" class="t" style="animation-name:e13">    <tspan class="d">·</tspan> <tspan class="d">vault balance: $0.50 USDC</tspan></text>
+<text x="22" y="358" class="t" style="animation-name:e14"></text>
+<text x="22" y="377" class="t" style="animation-name:e15"><tspan class="b cy">[2]</tspan> <tspan class="b">The owner gives the agent a pocket: at most $0.03 per 15s window</tspan></text>
+<text x="22" y="396" class="t" style="animation-name:e16">    <tspan class="g">✔︎</tspan> approved by ECDSA + SLH-DSA: a 7,856-byte post-quantum signature (signed in 1.0s) verified on-chain</text>
+<text x="22" y="415" class="t" style="animation-name:e17">    <tspan class="d">·</tspan> <tspan class="d">1,161,753 gas · 0x7225044b…c745 (local fork)</tspan></text>
+<text x="22" y="434" class="t" style="animation-name:e18">    <tspan class="d">·</tspan> <tspan class="d">agent pocket 0x507c…6b68: no ETH, no key to the vault</tspan></text>
+<text x="22" y="453" class="t" style="animation-name:e19"></text>
+<text x="22" y="472" class="t" style="animation-name:e20"><tspan class="b cy">[3]</tspan> <tspan class="b">A paid API: GET /market-data costs $0.01 in USDC over x402</tspan></text>
+<text x="22" y="491" class="t" style="animation-name:e21">    <tspan class="g">✔︎</tspan> http://localhost:4402/market-data → 402 Payment Required unless paid · pays to 0x46D2…0076</text>
+<text x="22" y="510" class="t" style="animation-name:e22"></text>
+<text x="22" y="529" class="t" style="animation-name:e23"><tspan class="b cy">[4]</tspan> <tspan class="b">Window 1: the keeper tops up the pocket; the agent buys data until the budget runs out</tspan></text>
+<text x="22" y="548" class="t" style="animation-name:e24">    <tspan class="d">·</tspan> <tspan class="d">keeper: Watching vault (0xAE4c…B6B2): 2 of 2 owners, escape hatch armed (delay 1d), no backup key, not</tspan></text>
+<text x="22" y="567" class="t" style="animation-name:e25">      <tspan class="d">frozen; pockets: research-agent 0.03 USDC per 15s.</tspan></text>
+<text x="22" y="586" class="t" style="animation-name:e26">    <tspan class="g">✔︎</tspan> keeper refill: +$0.03 to the pocket · 0xeac59c13…0834 (local fork)</text>
+<text x="22" y="605" class="t" style="animation-name:e27">    <tspan class="g">✔︎</tspan> agent bought ETH/USD 3149.97 for $0.01 · 0x5733fa2c…8601 (local fork)</text>
+<text x="22" y="624" class="t" style="animation-name:e28">    <tspan class="g">✔︎</tspan> agent bought ETH/USD 3152.25 for $0.01 · 0xe7a56b8b…ffdd (local fork)</text>
+<text x="22" y="643" class="t" style="animation-name:e29">    <tspan class="g">✔︎</tspan> agent bought ETH/USD 3163.69 for $0.01 · 0xbf690dd2…5cbe (local fork)</text>
+<text x="22" y="662" class="t" style="animation-name:e30">    <tspan class="r">✖︎</tspan> payment refused: invalid_exact_evm_insufficient_balance</text>
+<text x="22" y="681" class="t" style="animation-name:e31">    <tspan class="d">·</tspan> <tspan class="d">keeper: nothing due: this window's budget is used up</tspan></text>
+<text x="22" y="700" class="t" style="animation-name:e32">    <tspan class="d">·</tspan> <tspan class="d">with the SDK's pocket guard on the same client, nothing is signed: Failed to create payment payload:</tspan></text>
+<text x="22" y="719" class="t" style="animation-name:e33">      <tspan class="d">the pocket guard will not sign this payment: the pocket holds 0, the payment needs 10000; the next</tspan></text>
+<text x="22" y="738" class="t" style="animation-name:e34">      <tspan class="d">window opens in 11 s</tspan></text>
+<text x="22" y="757" class="t" style="animation-name:e35"></text>
+<text x="22" y="776" class="t" style="animation-name:e36"><tspan class="b cy">[5]</tspan> <tspan class="b">Window 2: the budget resets after 15s</tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e37">    <tspan class="d">· next window in 10s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e38">    <tspan class="d">· next window in 9s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e39">    <tspan class="d">· next window in 8s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e40">    <tspan class="d">· next window in 7s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e41">    <tspan class="d">· next window in 6s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e42">    <tspan class="d">· next window in 5s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e43">    <tspan class="d">· next window in 4s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e44">    <tspan class="d">· next window in 3s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e45">    <tspan class="d">· next window in 2s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e46">    <tspan class="d">· next window in 1s </tspan></text>
+<text x="22" y="795" class="t" style="animation-name:e47">    <tspan class="g">✔︎</tspan> keeper refill: +$0.03 to the pocket · 0x2bb96243…f641 (local fork)</text>
+<text x="22" y="814" class="t" style="animation-name:e48">    <tspan class="d">·</tspan> <tspan class="d">this time the agent pays through the pocket guard: checked, signed, held until the chain shows it</tspan></text>
+<text x="22" y="833" class="t" style="animation-name:e49">      <tspan class="d">settled</tspan></text>
+<text x="22" y="852" class="t" style="animation-name:e50">    <tspan class="g">✔︎</tspan> agent bought ETH/USD 3168.59 for $0.01 · 0x19b2d29e…8757 (local fork)</text>
+<text x="22" y="871" class="t" style="animation-name:e51"></text>
+<text x="22" y="890" class="t" style="animation-name:e52"><tspan class="b cy">[6]</tspan> <tspan class="b">Something looks wrong: the owner pulls the brake with the post-quantum key alone</tspan></text>
+<text x="22" y="909" class="t" style="animation-name:e53">    <tspan class="g">✔︎</tspan> the keeper relayed freezeBySig after simulating it; the SLH-DSA signature is verified on-chain</text>
+<text x="22" y="928" class="t" style="animation-name:e54">    <tspan class="d">·</tspan> <tspan class="d">997,017 gas · 0x58030d65…f404 (local fork)</tspan></text>
+<text x="22" y="947" class="t" style="animation-name:e55">    <tspan class="y">!</tspan> keeper alert: vault: every pocket frozen by the post-quantum key (PQOwner 0xd737…d32D). Agents keep</text>
+<text x="22" y="966" class="t" style="animation-name:e56">      only what their pockets hold; unfreezing needs a Safe transaction.</text>
+<text x="22" y="985" class="t" style="animation-name:e57">    <tspan class="d">·</tspan> <tspan class="d">keeper: no refill while the vault is frozen</tspan></text>
+<text x="22" y="1004" class="t" style="animation-name:e58">    <tspan class="r">✖︎</tspan> a direct refill by any account reverts on-chain with Frozen()</text>
+<text x="22" y="1023" class="t" style="animation-name:e59">    <tspan class="d">·</tspan> <tspan class="d">the agent can still spend what is already in its pocket ($0.02), no more:</tspan></text>
+<text x="22" y="1042" class="t" style="animation-name:e60">    <tspan class="g">✔︎</tspan> agent bought ETH/USD 3177.42 for $0.01 · 0xd2e3df3c…a01b (local fork)</text>
+<text x="22" y="1061" class="t" style="animation-name:e61">    <tspan class="g">✔︎</tspan> agent bought ETH/USD 3164.77 for $0.01 · 0xb3af0ea5…2c46 (local fork)</text>
+<text x="22" y="1080" class="t" style="animation-name:e62">    <tspan class="r">✖︎</tspan> payment refused: invalid_exact_evm_insufficient_balance</text>
+<text x="22" y="1099" class="t" style="animation-name:e63">    <tspan class="d">·</tspan> <tspan class="d">with the SDK's pocket guard on the same client, nothing is signed: Failed to create payment payload:</tspan></text>
+<text x="22" y="1118" class="t" style="animation-name:e64">      <tspan class="d">the pocket guard will not sign this payment: the pocket is frozen: no payment until the vault owners</tspan></text>
+<text x="22" y="1137" class="t" style="animation-name:e65">      <tspan class="d">unfreeze it</tspan></text>
+<text x="22" y="1156" class="t" style="animation-name:e66">    <tspan class="d">·</tspan> <tspan class="d">the guard holds $0.00 for signed payments: the one it signed in window 2 cleared once the chain showed</tspan></text>
+<text x="22" y="1175" class="t" style="animation-name:e67">      <tspan class="d">it settled</tspan></text>
+<text x="22" y="1194" class="t" style="animation-name:e68"></text>
+<text x="22" y="1213" class="t" style="animation-name:e69"><tspan class="b cy">[7]</tspan> <tspan class="b">Result</tspan></text>
+<text x="22" y="1232" class="t" style="animation-name:e70">    <tspan class="g">✔︎</tspan> the agent paid $0.06 for data with a stock x402 client</text>
+<text x="22" y="1251" class="t" style="animation-name:e71">    <tspan class="g">✔︎</tspan> the vault's exposure was capped at $0.03 per window; it stays frozen until both keys agree</text>
+<text x="22" y="1270" class="t" style="animation-name:e72">    <tspan class="g">✔︎</tspan> every grant of authority needed the post-quantum key: an ECDSA key alone, even one derived by a</text>
+<text x="22" y="1289" class="t" style="animation-name:e73">      quantum computer, moves nothing</text>
+<text x="22" y="1308" class="t" style="animation-name:e74">    <tspan class="d">·</tspan> <tspan class="d">vault balance: $0.44 USDC</tspan></text>
+<g class="t" style="animation-name:done"><text x="22" y="1327"><tspan class="cy b">$ </tspan></text><rect class="cursor" x="37.66" y="1315" width="7.83" height="15"/></g>
+</g></g>
+</svg>

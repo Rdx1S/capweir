@@ -1,46 +1,226 @@
-# Capweir
+<p align="center">
+  <img src="docs/assets/banner.webp" alt="Capweir: quantum-safe guardrails for AI agent treasuries. An ECDSA and SLH-DSA root on Safe, capped agent pockets, one-key brakes and a post-quantum escape hatch." width="100%">
+</p>
 
-**Quantum-safe guardrails for AI agent treasuries.** Give agents a controlled flow of funds, not keys.
+<p align="center">
+  <a href="https://github.com/Rdx1S/capweir/actions/workflows/ci.yml"><img src="https://github.com/Rdx1S/capweir/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="#how-it-is-tested"><img src="https://img.shields.io/badge/coverage-100%25-3ddc97" alt="Coverage: 100% of lines and branches"></a>
+  <a href="#how-it-works"><img src="https://img.shields.io/badge/Safe-v1.4.1%20%7C%20v1.5.0-12ff80" alt="Safe v1.4.1 and v1.5.0"></a>
+  <a href="https://csrc.nist.gov/pubs/fips/205/final"><img src="https://img.shields.io/badge/SLH--DSA-NIST%20FIPS%20205-7c5cff" alt="SLH-DSA, NIST FIPS 205"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/status-unaudited%20%C2%B7%20testnet%20only-ffb547" alt="Status: unaudited, testnet only"></a>
+</p>
 
-A weir is a low dam that lets a river through at a controlled rate. Capweir does the same for money: AI agents
-get a capped, refilling budget, while the treasury behind them stays locked by a root that a quantum computer
-cannot break.
+<p align="center">
+  <b>Give AI agents a controlled flow of funds, not keys.</b><br>
+  Capweir turns an unmodified <a href="https://safe.global">Safe</a> into an agent treasury. Agents spend from capped,
+  refilling pockets; the vault behind them answers only to a root that a quantum computer cannot break.
+</p>
 
-> **Status: research prototype.** Not audited. Do not use it with real funds.
+<p align="center">
+  <a href="#why">Why</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#use-the-sdk">SDK</a> ·
+  <a href="#how-it-is-tested">Tests</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="#roadmap">Roadmap</a>
+</p>
 
-## What it does
+> [!WARNING]
+> **Research prototype.** The contracts are not audited. Use them on testnets, never with real funds.
 
-Capweir turns an unmodified [Safe](https://github.com/safe-global/safe-smart-account) (v1.4.1 and v1.5.0 tested)
-into an agent treasury:
+<p align="center">
+  <img src="docs/assets/demo.svg" alt="A recorded run of the demo. A Safe vault with an ECDSA key and a post-quantum key gives an AI agent a pocket of at most $0.03 per window. The agent buys market data over x402 until the window's budget runs out, the keeper refills the pocket in the next window, and the owner freezes everything with the post-quantum key alone." width="100%">
+</p>
+<p align="center"><sub>A real run of <a href="demo/README.md"><code>demo/</code></a> on a local fork of Base Sepolia, with the pauses shortened. <a href="#quick-start">Run it yourself</a>: it needs no funds.</sub></p>
 
-| Piece | What it gives you |
+A weir is a low dam that lets a river through at a controlled rate. Capweir does the same for money: each agent gets
+a capped budget that refills every window, and the treasury behind it stays locked by a hybrid root, a hardware-wallet
+key **and** a post-quantum key, both checked on-chain.
+
+## Why
+
+**Agents need to spend, and a key is all or nothing.** An agent that pays for APIs over [x402](https://x402.org), or
+acts on DeFi positions, has to sign on its own. Give it a key to the treasury, and one prompt injection or server
+breach empties the vault.
+
+**ECDSA has an expiry date.** An account publishes its public key with its first transaction, and a
+cryptographically relevant quantum computer derives the private key from it with Shor's algorithm. NIST's transition
+plan, [IR 8547](https://csrc.nist.gov/pubs/ir/8547/final), disallows quantum-vulnerable signatures such as ECDSA
+after 2035. Treasuries outlive that.
+
+**Nobody wants a new wallet.** Institutions run Safe with hardware wallets. Capweir keeps the Safe, its address and
+the hardware wallet, and adds a post-quantum co-signer that today's EVM verifies, with no hard fork to wait for.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph root ["Root: both keys sign"]
+        direction TB
+        L["🔑 Hardware wallet<br/>ECDSA"]
+        Q["🛡️ Post-quantum key<br/>SLH-DSA, FIPS 205"]
+    end
+    subgraph safe ["Unmodified Safe, threshold 2"]
+        direction TB
+        V[("Vault")]
+        PM["PocketModule<br/>at most cap per window"]
+        EH["EscapeHatchModule<br/>timelocked PQ-only migration"]
+    end
+    L -- "ECDSA signature" --> V
+    Q -- "PQOwner, ERC-1271<br/>verified on-chain" --> V
+    V --- PM
+    V --- EH
+    PM -- "refill ≤ cap" --> A1["🤖 Agent pocket"]
+    PM -- "refill ≤ cap" --> A2["🤖 Agent pocket"]
+    A1 -- "x402, transfers, DeFi" --> M(["🌐 Paid APIs and merchants"])
+    A2 --> M
+    subgraph ops ["Upkeep and brakes"]
+        direction TB
+        K["⚙️ Keeper<br/>refills, alerts, relays"]
+        G["🛑 Any guardian<br/>one key"]
+    end
+    K -. "refill" .-> PM
+    G -. "freeze" .-> PM
+
+    classDef key fill:#7c5cff22,stroke:#7c5cff,stroke-width:1.5px
+    classDef agent fill:#19d3b022,stroke:#19d3b0,stroke-width:1.5px
+    classDef brake fill:#ffb54722,stroke:#ffb547,stroke-width:1.5px
+    class L,Q key
+    class A1,A2,M agent
+    class G,K brake
+```
+
+> **The rule behind the design: removing power takes one key, adding power takes both.**
+
+| | What it gives you |
 |---|---|
-| **Hybrid root** (`PQOwner` + an SLH-DSA verifier) | Every Safe transaction needs a hardware-wallet ECDSA signature **and** a NIST FIPS 205 SLH-DSA signature verified on-chain. A classical attacker must steal both keys; a quantum attacker who derives the ECDSA key still cannot move funds. Two parameter sets: standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which caps a key at 2^24 signatures. |
-| **Pockets** (`PocketModule`) | Each agent spends from its own hot wallet, which the vault tops up to at most `cap`, by at most `cap` per window. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent loses at most its pocket. |
-| **One-key brakes** | Any guardian can freeze every pocket: an ECDSA key directly, or the post-quantum key through a signed message any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full hybrid threshold. |
-| **Escape hatch and backup key** (`EscapeHatchModule`) | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. When the PQ key is lost, a backup PQ key, kept offline and not an owner, starts a timelocked recovery that puts it in the lost key's place (PQGuard follows); the escape hatch always comes first. The Safe keeps its address and positions. Cancelling either needs both keys; a start not executed in time lapses. |
-| **Multisig guard** (`PQGuard`) | For treasuries with several ECDSA owners: every Safe transaction must count the PQOwner's signature among the signatures the Safe checks, so ECDSA owners alone cannot meet the threshold even with all their keys derived. Rotating the PQ key repoints the escape hatch in the same transaction. The vault keeps no fallback handler, which would sign for it (ERC-1271) without the guard; the guard and VaultSetup refuse one. |
-| **One-transaction setup** (`VaultSetup`) | The Safe is born with both modules enabled, the escape hatch armed, the backup key named, the guardians registered and, for a multisig, PQGuard installed. |
-| **Keeper** ([`keeper/`](keeper/README.md)) | Tops pockets up as their windows reset; alerts on freezes, escape-hatch and recovery starts, budget, owner and module changes, with reminders until a pending migration or recovery can run; relays post-quantum signatures after simulating them. It holds a gas key and no authority over funds. |
+| 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A thief must steal both keys; a quantum attacker who derives the ECDSA key still moves nothing. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~150k gas to verify. |
+| 💧 **Capped pockets**<br><sub>`PocketModule`</sub> | Each agent spends from its own hot wallet. The vault tops it up to at most `cap`, by at most `cap` per window. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent loses at most its pocket. |
+| 🛑 **One-key brakes** | Any guardian can freeze every pocket, with an ECDSA key directly or with the post-quantum key through a signed message that any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full threshold, PQ key included. |
+| 🚪 **Escape hatch and backup key**<br><sub>`EscapeHatchModule`</sub> | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. When the PQ key is lost, a backup PQ key kept offline starts a timelocked recovery. The Safe keeps its address, and cancelling either needs both keys. |
+| 👥 **Multisig guard**<br><sub>`PQGuard`</sub> | For treasuries with several ECDSA owners, no Safe transaction passes without the PQOwner's signature. ECDSA owners cannot meet the threshold alone, even if every one of their keys is derived. |
+| ⚡ **One-transaction setup**<br><sub>`VaultSetup`</sub> | The Safe is created with both modules enabled, the escape hatch armed, the backup key named, the guardians registered and, for a multisig, PQGuard installed. |
+| ⚙️ **Keeper**<br><sub>[`keeper/`](keeper/README.md)</sub> | Tops pockets up as their windows reset. It alerts on freezes, migrations, recoveries and budget, owner or module changes, and relays post-quantum signatures after simulating them. It holds a gas key and no authority over funds. |
+| 🧩 **SDK**<br><sub>[`@capweir/sdk`](sdk/README.md)</sub> | SLH-DSA keys and signatures in Node and in browsers (WebAssembly on worker threads), a root key held by a passkey, Safe signature packing, and an x402 signer that refuses any payment the pocket cannot cover. |
 
-The rule behind the authority model: **removing power takes one key, adding power takes both.**
+The design, the threat model and the known limitations are in [docs/architecture.md](docs/architecture.md).
 
+## Quick start
+
+You need [Foundry](https://getfoundry.sh) 1.x and Node.js 22.18 or newer, which runs the TypeScript directly.
+
+**Watch an agent pay from its pocket**, on a local fork of Base Sepolia, with no funds:
+
+```sh
+git clone --recursive https://github.com/Rdx1S/capweir.git && cd capweir
+(cd contracts && forge build)
+(cd sdk && npm install) && (cd keeper && npm install)
+cd demo && npm install && npm run init   # writes fresh testnet keys to demo/.env
+npm run fork                             # terminal 1: a local fork of Base Sepolia
+npm run demo:local                       # terminal 2: the run shown above
 ```
-                 ┌──────────── Safe (threshold 2) ────────────┐
- Ledger (ECDSA) ─┤ owner                                      │
- PQ key (SLH-DSA)┤ owner = PQOwner ──► SLH-DSA verifier        │
-                 │                                            │
-                 │ modules: PocketModule ── refill ≤ cap/window ──► agent hot wallet ──► x402 / DeFi
-                 │          EscapeHatchModule (PQ-only, timelocked)
-                 └────────────────────────────────────────────┘
-   freeze: any guardian (ECDSA tx or PQ signature via relayer)    unfreeze / configure: Safe tx (both keys)
+
+To run it live on Base Sepolia, fund one relayer address from a faucet and run `npm run demo:live`. Every step then
+prints a BaseScan link; see [demo/README.md](demo/README.md).
+
+**Run the tests:**
+
+```sh
+(cd contracts && forge test)                   # real SLH-DSA signatures, through the SDK (ffi)
+(cd contracts && scripts/test-safe-1.5.0.sh)   # the same suite on Safe v1.5.0
+(cd sdk && npm test)                           # ~1 min: signs in Node and, if installed, Chrome
+(cd keeper && npm test)                        # against the real contracts on anvil
+(cd demo && npm test)                          # the x402 pocket guard on the stock x402 client
+(cd tools/slh-dsa && cargo build --release)    # optional, needs Rust: the compact-set Safe test
+(cd compat && npm install && npm run browsers && npm test)   # optional: bundlers, 3 browsers
 ```
 
-## Demo
+## Use the SDK
 
-[`demo/`](demo/README.md) runs the whole story on Base Sepolia, or on a local fork with no funds. An agent pays
-for data over x402 with a stock client, runs out of its window budget, gets topped up in the next window, and then
-the owner freezes everything with the post-quantum key alone.
+Sign for a PQOwner with the compact parameter set. With the key's 16 KiB tree cache, a signature takes about 1 s on a
+10-core laptop with the Rust signer in [`tools/slh-dsa`](tools/slh-dsa/README.md), or about 4 s in a browser or in
+Node with the SDK's WebAssembly signer. That signer runs one worker per core and hashes eight inputs at a time with
+SIMD. Making a key takes 4 s natively or about 16 s in WebAssembly, once.
+
+```ts
+import { createCompactPQSigner, pqOwnerDigest } from '@capweir/sdk';
+
+const signer = createCompactPQSigner(); // Web Workers in a browser, worker threads in Node
+const { publicKey, secretKey, cache } = await signer.generateKeyPair(); // the cache is public
+const digest = pqOwnerDigest({ chainId, pqOwner, hash }); // the Safe transaction's hash
+const signature = await signer.sign(secretKey, digest, { cache });
+```
+
+**Keep the root key in a passkey.** In a browser, the WebAuthn PRF extension gives the passkey's secret bytes, and the
+seed is derived from them each time the key signs, behind the user's biometric or PIN. Nothing secret is stored: the
+public key and the tree cache are, and `recoverPasskeyRootKey` rebuilds them from the public key on chain.
+
+```ts
+// Public: store it. The passkey keeps the secret.
+const key = await createPasskeyRootKey(signer, { rpName: 'Treasury', userName: 'Root key' });
+const rootKey = await unlockPasskeyRootKey(key); // asks the user, then derives the seed
+const signature = await signer.sign(rootKey, digest, { cache: key.cache });
+rootKey.fill(0);
+```
+
+Each unlock gives the seed to the page's JavaScript, so unlock on a dedicated signing origin. Synced passkeys share
+the secret with their provider ([limits](docs/architecture.md#known-limitations)).
+
+**Let an agent pay over x402 only what its pocket can cover.** The guard is the agent's signer: the stock x402
+client signs through it, never with the agent's key.
+
+```ts
+import { createPocketPaymentGuard } from '@capweir/sdk';
+import { ExactEvmScheme } from '@x402/evm/exact/client';
+import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
+
+const guard = await createPocketPaymentGuard({
+  client: publicClient, // a viem public client
+  pocket: { pocketModule, safe, id: pocketId },
+  network: 'eip155:84532',
+  signer: agentAccount, // the agent's key reaches x402 only through the guard
+  payees: [merchant], // optional: who may be paid
+  maxPerPayment: 10_000n, // optional: $0.01 in USDC
+});
+const client = x402Client.fromConfig({
+  schemes: [{ network: 'eip155:84532', client: new ExactEvmScheme(guard.signer) }],
+});
+const pay = wrapFetchWithPayment(fetch, guard.install(client));
+const response = await pay('https://api.example.com/market-data');
+```
+
+<details>
+<summary><b>What the pocket guard checks before it signs</b></summary>
+
+<br>
+
+The guard signs EIP-3009 transfer authorizations from the pocket's agent, in the pocket's token and for the token's
+own EIP-712 domain, and nothing else. For each one it checks what is signed, not what the merchant asked for:
+
+- the payee against an allowlist;
+- the amount against a per-payment limit, and against a fresh read of the pocket minus what the guard already holds,
+  one payment at a time;
+- the validity window against the chain's time.
+
+It refuses what the pocket cannot pay: a frozen pocket, a short one, or a payment above the cap. It can also wait for
+the keeper's refill. It caps outstanding authorizations in total and per payee address; a merchant can rotate
+addresses, so `payees` is the stronger limit. It holds each authorization from before it is signed until the chain
+shows it used or it expires.
+
+A merchant that keeps a signature or never settles, a hook, an extension, a retry, even code that calls the scheme
+directly: all of them reach the key through the guard. Code that holds the key itself does not, and the pocket's
+on-chain cap bounds that case. What the guard holds lives in the guard. Keep one guard per agent key, save it with
+`persist` (called before each signature, so a crash loses nothing), and hand that `checkpoint()` to the next guard
+across a restart.
+
+</details>
+
+The package is not on npm yet. Inside this repository the SDK runs as TypeScript, from `sdk/src/index.ts`. For
+another project, `npm pack` in `sdk/` builds the package. Node, Vite, webpack, Rspack, Parcel and Next.js take it
+without settings and ship the signer's worker and WebAssembly module on their own; esbuild has to be told where the
+two are. [`compat/`](compat/README.md) tests each of them.
 
 ## Measured gas
 
@@ -53,97 +233,34 @@ Foundry, solc 0.8.28, optimizer 200 runs, execution gas only (calldata is extra)
 | Pocket refill (ERC-20, first top-up) | ~106k | ~106k |
 | PQGuard's checks per Safe transaction | ~20k | ~20k |
 
-Root operations are rare by design (setting budgets, freezing, migrating), so even the standard set is affordable on
-L1 and negligible on L2s. The compact set cuts a root transaction by two thirds. In exchange, a key must never
-sign more than 2^24 messages (NIST does not approve the draft sets for general-purpose use), and signing is heavier.
-With the key's 16 KiB tree cache, a signature takes about 1 s on a 10-core laptop with the Rust signer in
-[`tools/slh-dsa`](tools/slh-dsa/README.md), or about 4 s in a browser or in Node with the SDK's WebAssembly
-signer, which spreads the work over one worker per core and hashes eight inputs at a time with SIMD. A key takes
-4 s natively or about 16 s in WebAssembly, once:
+Root operations are rare by design: setting budgets, freezing, migrating. Even the standard set is affordable on L1
+and negligible on L2s, and the compact set cuts a root transaction by two thirds. In exchange, a compact key must never
+sign more than 2^24 messages, signing is heavier, and NIST does not approve the draft sets for general-purpose use.
 
-```ts
-import { createCompactPQSigner, pqOwnerDigest } from 'pq-vault-sdk'; // sdk/ in this repository
+## How it is tested
 
-const signer = createCompactPQSigner(); // Web Workers in a browser, worker threads in Node
-const { publicKey, secretKey, cache } = await signer.generateKeyPair(); // the cache is public: keep it with the key
-const signature = await signer.sign(secretKey, pqOwnerDigest({ chainId, pqOwner, hash }), { cache });
-```
+- **147 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+  and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
+- **100% of the contracts' lines, statements, branches and functions** run under `forge coverage`.
+- **Mutation testing with two tools.** Every change to the contracts that the suites still pass is one that cannot
+  matter.
+- **Known-answer vectors** from an independent FIPS 205 implementation,
+  [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum), and a bit flipped anywhere in a signature
+  must make it invalid.
+- **The SDK** (67 tests), **the keeper** (33, against the real contracts on anvil), **the demo's x402 guard** (9) and
+  **the packed SDK** under six bundlers and in Chrome, Firefox and WebKit (20).
 
-Inside this repository the SDK runs as TypeScript, from `sdk/src/index.ts`. For another project, `npm pack` in
-`sdk/` builds a package of JavaScript and declarations. Node, Vite, webpack, Rspack, Parcel and Next.js take it
-without settings and ship the signer's worker and WebAssembly module on their own; esbuild is told where the two
-are. [`compat/`](compat/README.md) tests each of them in Chrome, and each way a worker can start in Firefox and
-WebKit as well.
+<details>
+<summary><b>How the verifier is checked</b></summary>
 
-In a browser the root key can live in a passkey instead: the WebAuthn PRF extension gives the passkey's secret
-bytes, from which the seed is derived each time the key signs, behind the user's biometric or PIN. Nothing secret
-is stored; the public key and the tree cache are, and `recoverPasskeyRootKey` rebuilds them from the public key on
-chain. Each unlock gives the seed to the page's JavaScript, so unlock on a dedicated signing origin; synced passkeys
-share the secret with their provider ([limits](docs/architecture.md#known-limitations)).
+<br>
 
-```ts
-const key = await createPasskeyRootKey(signer, { rpName: 'Treasury', userName: 'Root key' }); // public: store it
-const rootKey = await unlockPasskeyRootKey(key); // the passkey asks the user, then the seed is derived again
-const signature = await signer.sign(rootKey, digest, { cache: key.cache });
-rootKey.fill(0);
-```
-
-## Repository layout
-
-```
-contracts/                  Foundry project
-  src/verifiers/            SLH-DSA verification over the SHA-256 precompile: SlhDsaSha2_128sVerifier (FIPS 205)
-                            and SlhDsaSha2_128_24Verifier (SP 800-230 draft)
-  src/PQOwner.sol           ERC-1271 post-quantum co-signer for Safe (both 1271 forms)
-  src/PocketModule.sol      agent budgets, guardians, freezing
-  src/EscapeHatchModule.sol timelocked migration to PQ-only ownership; recovery to a backup PQ key
-  src/PQGuard.sol           keeps the PQ signature mandatory in multisigs with several ECDSA owners
-  src/VaultSetup.sol        one-transaction vault configuration (delegatecalled by Safe.setup)
-  test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures
-  scripts/                  the suite on Safe v1.5.0; mutation testing of one contract, with two tools
-sdk/                        TypeScript SDK (viem + noble-post-quantum)
-  src/pq.ts                 key generation, signing, PQOwner digests
-  src/compact/              the compact set in WebAssembly, spread over Web Workers or worker threads
-  src/pocket.ts             read a pocket on chain; a guard that makes an x402 client budget-aware
-  src/passkey.ts            a root key held by a passkey (WebAuthn PRF): nothing secret is stored
-  wasm/                     the signer module, built from tools/slh-dsa/wasm by scripts/build-wasm.ts
-  src/safe.ts               Safe signature packing (ECDSA + contract signatures)
-  src/messages.ts           EIP-712 digests for freezing, the escape hatch and recovery
-  scripts/build.ts          the package `npm pack` ships: JavaScript and declarations in dist/
-  scripts/ffi.ts            bridge used by Foundry tests (vm.ffi)
-  scripts/gen-fixtures.ts   known-answer vectors for the 128s verifier (noble)
-  scripts/gen-fixtures-128-24.ts  vectors for the compact verifier (Rust signer, checked against noble on 128s)
-tools/slh-dsa/              Rust FIPS 205 signer for both parameter sets, multi-threaded; wasm/ is the SDK's build
-compat/                     the packed SDK in Node, under bundlers, and in Chrome, Firefox and WebKit
-keeper/                     refills pockets, alerts on vault events and state, relays signed brakes
-demo/                       x402 demo on Base Sepolia (live) or a local fork
-docs/architecture.md        design, threat model, limitations
-```
-
-## Quick start
-
-Requirements: [Foundry](https://getfoundry.sh) 1.x and Node.js 22.18 or newer (the SDK runs TypeScript natively).
-
-```sh
-git clone --recursive <repo-url> capweir && cd capweir
-(cd sdk && npm install && npm test)   # ~1 min: makes a compact key, signs in Node and, if installed, Chrome
-(cd tools/slh-dsa && cargo build --release)   # optional: the compact-set Safe test, skipped without it
-(cd contracts && forge test)   # signs with real SLH-DSA keys through the SDK and the Rust signer (ffi)
-(cd contracts && scripts/test-safe-1.5.0.sh)   # the same suite on Safe v1.5.0 instead of the pinned v1.4.1
-(cd keeper && npm install && npm test)   # the keeper against the real contracts on anvil
-(cd demo && npm install && npm test)   # the SDK's x402 pocket guard on the stock x402 client
-(cd compat && npm install && npm run browsers && npm test)   # optional: the packed SDK under bundlers, in 3 browsers
-```
-
-## How the verifier is checked
-
-- Known-answer vectors from an independent FIPS 205 implementation (noble-post-quantum), see
-  `contracts/test/fixtures`.
+- Known-answer vectors from an independent FIPS 205 implementation (noble-post-quantum), in `contracts/test/fixtures`.
 - noble supports only w = 16, so the compact set's vectors come from `tools/slh-dsa`. Both parameter sets run the
   same Rust code, and on SLH-DSA-SHA2-128s it matches noble byte for byte: same keys, identical deterministic
   signatures, and each side accepts the other's randomized signatures. The Rust signer and the Solidity verifier
-  are separate implementations, but written by the same team: no third-party SP 800-230 vectors exist yet, and
-  NIST's ACVP vectors or a second implementation are the check to add when they appear.
+  are separate implementations, but written by the same team. No third-party SP 800-230 vectors exist yet; NIST's
+  ACVP vectors or a second implementation are the check to add when they appear.
 - The Rust signer verifies every signature before releasing it, and its tree cache yields byte-identical
   signatures (Rust tests, the fixture script, and the compact Safe test, which signs through the cache).
   Verification cannot see a fault inside a FORS tree, so `--redundant` (`redundant: true` in the SDK) builds those
@@ -151,12 +268,17 @@ git clone --recursive <repo-url> capweir && cd capweir
 - The SDK's WebAssembly signer reproduces the native vectors byte for byte, in Node's worker threads and in the
   Web Workers of Chrome, Firefox and WebKit, and generates the same keys and tree caches.
 - Fuzzing: flipping any single bit of a signature must make it invalid.
-- End-to-end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0; the
+- End to end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0. The
   SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the
   two versions: v1.5.0 calls the PQOwner's `isValidSignature(bytes32,bytes)` where v1.4.1 calls the legacy form,
   and passes a failed call's revert reason on where v1.4.1 says GS013.
 
-## How the tests are checked
+</details>
+
+<details>
+<summary><b>How the tests are checked</b></summary>
+
+<br>
 
 - Coverage (`forge coverage`): the tests run every line, statement and branch of the contracts.
 - Mutation testing: two scripts change a contract a little at a time and rerun its suites on each change. A change
@@ -167,33 +289,78 @@ git clone --recursive <repo-url> capweir && cd capweir
   conditions it flips and shifts every comparison (slither-mutate compares no addresses), takes every operand
   out of a chain of `||` or `&&`, and drops every negation; in assembly, where the verifiers do their work, it
   swaps the operations, moves each offset and count by one, and takes out each check.
-  What the suites still pass after both are changes that cannot matter: `== 0` to `<= 0` on a length, a constant
+  The suites pass after both tools only on changes that cannot matter: `== 0` to `<= 0` on a length, a constant
   made immutable, a narrower type that still holds every value, a check that the lines after it repeat, and in
   assembly an offset or a size moved within the room the code leaves.
-- The SDK's pocket guard was checked the same way with Stryker: its tests catch 94% of the changes, and what is
+- The SDK's pocket guard was checked the same way with Stryker. Its tests catch 94% of the changes, and what is
   left is equivalent, a message's text, or caught only by the test that runs on anvil.
+
+</details>
+
+<details>
+<summary><b>Repository layout</b></summary>
+
+<br>
+
+```
+contracts/                  Foundry project
+  src/verifiers/            SLH-DSA over the SHA-256 precompile: SlhDsaSha2_128sVerifier
+                            (FIPS 205) and SlhDsaSha2_128_24Verifier (SP 800-230 draft)
+  src/PQOwner.sol           ERC-1271 post-quantum co-signer for Safe (both 1271 forms)
+  src/PocketModule.sol      agent budgets, guardians, freezing
+  src/EscapeHatchModule.sol timelocked migration to PQ-only owners; recovery to a backup key
+  src/PQGuard.sol           keeps the PQ signature mandatory in multisigs
+  src/VaultSetup.sol        one-transaction vault setup (delegatecalled by Safe.setup)
+  test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures
+  scripts/                  the suite on Safe v1.5.0; mutation testing with two tools
+sdk/                        TypeScript SDK, @capweir/sdk (viem + noble-post-quantum)
+  src/pq.ts                 key generation, signing, PQOwner digests
+  src/compact/              the compact set in WebAssembly, on Web Workers or worker threads
+  src/pocket.ts             pockets on chain; the x402 signer that pays only what a pocket can
+  src/passkey.ts            a root key held by a passkey (WebAuthn PRF), nothing secret stored
+  src/safe.ts               Safe signature packing (ECDSA + contract signatures)
+  src/messages.ts           EIP-712 digests for freezing, the escape hatch and recovery
+  wasm/                     the signer module, built from tools/slh-dsa/wasm
+  scripts/                  the package build, the Foundry ffi bridge, test vector generators
+tools/slh-dsa/              Rust FIPS 205 signer, both sets, multi-threaded; wasm/ for the SDK
+keeper/                     refills pockets, alerts on vault events, relays signed brakes
+demo/                       x402 demo on Base Sepolia (live) or a local fork
+compat/                     the packed SDK in Node, under bundlers, in Chrome, Firefox, WebKit
+docs/architecture.md        design, threat model, limitations
+```
+
+</details>
 
 ## Roadmap
 
-1. Compact set: track SP 800-230 to its final version (the verifier, ~150k gas, the Rust signer and the SDK's
-   WebAssembly signer on Web Workers, about 4 s per signature on a 10-core laptop, are done).
-2. Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles plus value-at-risk limits).
-3. Root-key UX: an offline signing app around `tools/slh-dsa`, hardware and HSM signing.
-4. EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation).
-5. External audit.
+- [x] Hybrid root, capped pockets, one-key brakes, escape hatch and one-transaction setup on an unmodified Safe
+- [x] The compact SLH-DSA-SHA2-128-24 verifier (~150k gas), the Rust signer and the SDK's WebAssembly signer
+- [x] Keeper, PQGuard for multisigs, a root key held by a passkey, a backup post-quantum key, the x402 pocket guard
+- [ ] Track SP 800-230 to its final version
+- [ ] Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles, plus value-at-risk limits)
+- [ ] Root-key UX: an offline signing app around `tools/slh-dsa`, hardware and HSM signing
+- [ ] EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation)
+- [ ] External audit
 
-Done since the first prototype: the keeper ([`keeper/`](keeper/README.md)), the compact set's WebAssembly signer,
-PQGuard for multisigs with several ECDSA owners, a root key held by a passkey, a backup post-quantum key, and x402
-helpers. `createPocketPaymentGuard` gives the agent a signer for a stock x402 client: the exact EVM scheme signs through
-`guard.signer` instead of the agent's key (`new ExactEvmScheme(guard.signer)`). That signer signs EIP-3009 transfer
-authorizations from the pocket's agent, in the pocket's token and for the token's own EIP-712 domain, and nothing
-else. For each one it checks what is signed, not what the merchant asked: the payee against an allowlist, the amount
-against a per-payment limit and against a fresh read of the pocket minus what it already holds, one payment at a time,
-and the validity by the chain's time. It refuses what the pocket cannot pay (frozen, short, above its cap; optionally
-waiting for the keeper's refill), caps outstanding authorizations in all and per payee address (a merchant can rotate
-addresses: `payees` is the stronger limit), and holds each authorization from before it is signed until the chain
-shows it used or it expires. A merchant that keeps a signature or never settles, a hook, an extension, a retry, even
-code that calls the scheme directly: all reach the key through the guard. Code that holds the key itself does not,
-and the pocket's on-chain cap bounds that case. What it holds lives in the guard: keep one guard per agent key, save
-it with `persist` (called before each signature, so a crash loses nothing), and hand that `checkpoint()` to the next
-guard across a restart.
+## Security
+
+Capweir guards money, and it is not audited yet. Please report vulnerabilities privately through
+[GitHub's private vulnerability reporting](https://github.com/Rdx1S/capweir/security/advisories/new), not in public
+issues. [SECURITY.md](SECURITY.md) says what to include and what is in scope.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and propose a
+change; everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Acknowledgements
+
+Capweir stands on [Safe](https://github.com/safe-global/safe-smart-account),
+[noble-post-quantum](https://github.com/paulmillr/noble-post-quantum),
+[OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts), [Foundry](https://getfoundry.sh),
+[viem](https://viem.sh) and [x402](https://x402.org), and on NIST's work on
+[FIPS 205](https://csrc.nist.gov/pubs/fips/205/final).
+
+## License
+
+[Apache-2.0](LICENSE). The Capweir name and logo are not licensed for use as your own brand.

@@ -1,5 +1,5 @@
 // What a wallet page does with the SDK: start the compact signer, sign, verify. The test supplies the key.
-import { type CompactSignerOptions, createCompactPQSigner, packSafeSignatures, pqOwnerDigest } from 'pq-vault-sdk';
+import { type CompactSignerOptions, createCompactPQSigner, packSafeSignatures, pqOwnerDigest } from '@capweir/sdk';
 
 type Hex = `0x${string}`;
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
 // Enum through Safe.sol: it moved from common/ (v1.4.1) to libraries/ (v1.5.0).

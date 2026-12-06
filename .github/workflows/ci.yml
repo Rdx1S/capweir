@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: Contracts on Safe ${{ matrix.safe }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        safe: ['1.4.1', '1.5.0']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/slh-dsa
+      # The tests sign with real SLH-DSA keys through the SDK (vm.ffi), and the compact-set Safe test with the Rust signer.
+      - run: npm ci
+        working-directory: sdk
+      - run: cargo build --release
+        working-directory: tools/slh-dsa
+      - name: forge fmt --check
+        if: matrix.safe == '1.4.1'
+        run: forge fmt --check
+        working-directory: contracts
+      - name: forge test
+        if: matrix.safe == '1.4.1'
+        run: forge test
+        working-directory: contracts
+      - name: forge test on Safe v1.5.0
+        if: matrix.safe == '1.5.0'
+        run: |
+          git -C lib/safe-smart-account fetch --depth 1 origin refs/tags/v1.5.0:refs/tags/v1.5.0
+          scripts/test-safe-1.5.0.sh
+        working-directory: contracts
+
+  sdk:
+    name: SDK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  keeper:
+    name: Keeper
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            sdk/package-lock.json
+            keeper/package-lock.json
+      # The keeper's tests deploy the real contracts on anvil and sign through the SDK.
+      - run: forge build
+        working-directory: contracts
+      - run: npm ci
+        working-directory: sdk
+      - run: npm ci
+        working-directory: keeper
+      - run: npm run typecheck
+        working-directory: keeper
+      - run: npm test
+        working-directory: keeper
+
+  demo:
+    name: Demo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            sdk/package-lock.json
+            keeper/package-lock.json
+            demo/package-lock.json
+      # The demo imports the SDK and the keeper from their folders.
+      - run: npm ci
+        working-directory: sdk
+      - run: npm ci
+        working-directory: keeper
+      - run: npm ci
+        working-directory: demo
+      - run: npm run typecheck
+        working-directory: demo
+      - run: npm test
+        working-directory: demo
+
+  signer:
+    name: Rust signer
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/slh-dsa
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/slh-dsa
+      - run: cargo test --release

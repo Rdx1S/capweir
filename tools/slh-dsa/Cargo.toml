@@ -3,6 +3,8 @@ name = "slh-dsa-tool"
 version = "0.3.0"
 edition = "2021"
 description = "FIPS 205 SLH-DSA signer for SLH-DSA-SHA2-128s and the NIST SP 800-230 (draft) set SLH-DSA-SHA2-128-24"
+license = "Apache-2.0"
+repository = "https://github.com/Rdx1S/capweir"
 publish = false
 
 [[bin]]

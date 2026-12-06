@@ -45,7 +45,7 @@ export function run(command: string, args: string[], cwd: string, env: Record<st
 }
 
 /**
- * Builds the SDK, packs it with `npm pack` and unpacks the tarball as node_modules/pq-vault-sdk of fresh copies of
+ * Builds the SDK, packs it with `npm pack` and unpacks the tarball as node_modules/@capweir/sdk of fresh copies of
  * app/ and next/. What the SDK depends on resolves, a few folders up, to compat/node_modules. Returns the paths in
  * the tarball.
  */
@@ -66,7 +66,7 @@ export function installPacked(): string[] {
   ];
   for (const [from, to] of projects) {
     cpSync(join(COMPAT, from), to, { recursive: true });
-    const installed = join(to, 'node_modules', 'pq-vault-sdk');
+    const installed = join(to, 'node_modules', '@capweir/sdk');
     mkdirSync(installed, { recursive: true });
     run('tar', ['-xzf', join(WORK, tarball), '-C', installed, '--strip-components=1'], WORK);
     // The Next.js page is JavaScript: the same page as the others, with its types taken off.

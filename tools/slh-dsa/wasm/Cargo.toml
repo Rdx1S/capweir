@@ -3,6 +3,8 @@ name = "slh-dsa-wasm"
 version = "0.1.0"
 edition = "2021"
 description = "WebAssembly interface to the SLH-DSA-SHA2-128-24 signer, for the SDK's Web Workers"
+license = "Apache-2.0"
+repository = "https://github.com/Rdx1S/capweir"
 publish = false
 
 [lib]

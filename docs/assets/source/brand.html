@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<!-- The README banner (?layout=banner, 1280x400) and the social preview (?layout=social, 1280x640).
+     render.mjs screenshots both at twice the size into docs/assets. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Capweir brand images</title>
+<style>
+  :root {
+    --bg: #080d1b;
+    --violet: #7c5cff;
+    --teal: #19d3b0;
+    --amber: #ffb547;
+    --rose: #ff6b9a;
+    --ink: #eef2ff;
+    --muted: #9aa8d6;
+    --line: rgba(255, 255, 255, 0.12);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+  .card {
+    position: relative; overflow: hidden; width: 1280px; border-radius: 28px;
+    background:
+      radial-gradient(620px 420px at 88% 8%, rgba(124, 92, 255, 0.34), transparent 70%),
+      radial-gradient(560px 380px at 6% 104%, rgba(25, 211, 176, 0.22), transparent 70%),
+      linear-gradient(180deg, #0b1124, var(--bg));
+  }
+  .banner { height: 400px; }
+  .social { height: 640px; border-radius: 0; }
+  .grid {
+    position: absolute; inset: 0; opacity: 0.5;
+    background-image:
+      linear-gradient(var(--line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 40px 40px;
+    -webkit-mask-image: radial-gradient(900px 500px at 70% 40%, rgba(0, 0, 0, 0.55), transparent 75%);
+  }
+  .text { position: absolute; left: 72px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; }
+  .eyebrow { font: 600 13px/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.18em; color: #8fa2d9; text-transform: uppercase; }
+  .brand { display: flex; align-items: center; gap: 22px; margin: 22px 0 18px; }
+  .brand svg { width: 78px; height: 78px; flex: none; filter: drop-shadow(0 10px 30px rgba(124, 92, 255, 0.45)); }
+  .word { font-size: 76px; font-weight: 750; letter-spacing: -0.04em; line-height: 1; }
+  .word span { background: linear-gradient(90deg, #b9a8ff, var(--teal)); -webkit-background-clip: text; color: transparent; }
+  .tagline { font-size: 27px; font-weight: 600; letter-spacing: -0.01em; }
+  .sub { margin-top: 10px; font-size: 19px; color: var(--muted); }
+  .chips { display: grid; grid-template-columns: max-content max-content; gap: 10px; margin-top: 26px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px 8px 12px; border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05);
+    font-size: 15px; font-weight: 550; color: #dce3ff;
+  }
+  .chip i { width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 12px currentColor; }
+  .art { position: absolute; }
+  .banner .art { right: 40px; top: 40px; width: 480px; height: 320px; }
+  .social .text { left: 80px; }
+  .social .brand svg { width: 96px; height: 96px; }
+  .social .word { font-size: 92px; }
+  .social .tagline { font-size: 36px; max-width: 620px; line-height: 1.18; }
+  .social .sub { font-size: 23px; margin-top: 14px; }
+  .social .chips { margin-top: 30px; }
+  .social .chip { font-size: 17px; padding: 9px 16px 9px 13px; }
+  .social .art { right: 40px; top: 120px; width: 552px; height: 368px; }
+  .foot {
+    position: absolute; left: 80px; right: 80px; bottom: 34px; display: flex; justify-content: space-between;
+    font: 500 15px/1 ui-monospace, "SF Mono", Menlo, monospace; color: #8191c4; letter-spacing: 0.04em;
+  }
+  .banner .foot, .banner br.s { display: none; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b6cff"/>
+      <stop offset="1" stop-color="#14caa9"/>
+    </linearGradient>
+    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9a84ff"/>
+      <stop offset="1" stop-color="#19d3b0"/>
+    </linearGradient>
+    <linearGradient id="frozen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9a84ff"/>
+      <stop offset="0.55" stop-color="#19d3b0"/>
+      <stop offset="1" stop-color="rgba(255,181,71,0.15)"/>
+    </linearGradient>
+    <linearGradient id="vaultFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="rgba(124,92,255,0.34)"/>
+      <stop offset="1" stop-color="rgba(124,92,255,0.06)"/>
+    </linearGradient>
+    <linearGradient id="vaultEdge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b3a2ff"/>
+      <stop offset="1" stop-color="rgba(179,162,255,0.15)"/>
+    </linearGradient>
+    <!-- The mark: a reservoir held by a weir, and below it a metered flow. -->
+    <symbol id="mark" viewBox="0 0 88 88">
+      <rect width="88" height="88" rx="24" fill="url(#tile)"/>
+      <rect x="1" y="1" width="86" height="86" rx="23" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.5"/>
+      <g fill="none" stroke="#fff" stroke-width="4.6" stroke-linecap="round">
+        <path d="M19 26q6.25-6 12.5 0t12.5 0t12.5 0t12.5 0"/>
+        <path d="M19 37q6.25-6 12.5 0t12.5 0t12.5 0t12.5 0" opacity="0.7"/>
+        <path d="M31 62v9M44 62v13M57 62v9" opacity="0.92"/>
+      </g>
+      <rect x="15" y="46" width="58" height="9" rx="4.5" fill="#fff"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="card" id="card">
+  <div class="grid"></div>
+
+  <svg class="art" viewBox="0 0 480 320" fill="none">
+    <!-- An SLH-DSA hypertree, faint, behind the vault and its agents. -->
+    <g stroke="rgba(170,185,255,0.13)" stroke-width="1.2">
+      <path d="M250 18L150 70M250 18L350 70M150 70L100 122M150 70L200 122M350 70L300 122M350 70L400 122"/>
+      <path d="M100 122L76 174M100 122L124 174M200 122L176 174M200 122L224 174M300 122L276 174M300 122L324 174M400 122L376 174M400 122L424 174"/>
+    </g>
+    <g fill="rgba(170,185,255,0.2)">
+      <circle cx="250" cy="18" r="3.5"/><circle cx="150" cy="70" r="3"/><circle cx="350" cy="70" r="3"/>
+      <circle cx="100" cy="122" r="2.5"/><circle cx="200" cy="122" r="2.5"/><circle cx="300" cy="122" r="2.5"/><circle cx="400" cy="122" r="2.5"/>
+    </g>
+
+    <!-- Metered flows from the vault to each agent's pocket. -->
+    <g stroke="url(#flow)" stroke-width="4" stroke-linecap="round" stroke-dasharray="0.5 11">
+      <path d="M178 172C262 172 282 66 366 66"/>
+      <path d="M178 176C262 176 282 176 366 176"/>
+    </g>
+    <path d="M178 180C262 180 282 286 366 286" stroke="url(#frozen)" stroke-width="4" stroke-linecap="round" stroke-dasharray="0.5 11"/>
+    <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="12" font-weight="600" text-anchor="middle">
+      <g transform="translate(272 119)"><rect x="-30" y="-12" width="60" height="24" rx="12" fill="#121a35" stroke="rgba(25,211,176,0.55)"/><text y="4.5" fill="#9ff3e3">≤ cap</text></g>
+      <g transform="translate(272 176)"><rect x="-30" y="-12" width="60" height="24" rx="12" fill="#121a35" stroke="rgba(25,211,176,0.55)"/><text y="4.5" fill="#9ff3e3">≤ cap</text></g>
+      <g transform="translate(272 233)"><rect x="-30" y="-12" width="60" height="24" rx="12" fill="#121a35" stroke="rgba(25,211,176,0.55)"/><text y="4.5" fill="#9ff3e3">≤ cap</text></g>
+    </g>
+
+    <!-- The vault: an unmodified Safe whose root needs an ECDSA and an SLH-DSA signature. -->
+    <rect x="34" y="106" width="144" height="140" rx="30" fill="url(#vaultFill)" stroke="url(#vaultEdge)" stroke-width="1.6"/>
+    <path d="M106 128l27 10v19c0 19-12 31-27 37c-15-6-27-18-27-37v-19z" stroke="#fff" stroke-width="3.2" stroke-linejoin="round"/>
+    <circle cx="106" cy="157" r="5.5" fill="#fff"/>
+    <path d="M106 160v12" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+    <text x="106" y="222" text-anchor="middle" font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="12" font-weight="600" fill="#cfc6ff">ECDSA + SLH-DSA</text>
+    <text x="106" y="274" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15" font-weight="650" fill="#eef2ff">Safe vault</text>
+
+    <!-- Agents, each with its own capped pocket. -->
+    <g>
+      <g transform="translate(396 66)">
+        <circle r="30" fill="rgba(25,211,176,0.12)" stroke="rgba(25,211,176,0.7)" stroke-width="1.6"/>
+        <rect x="-13" y="-9" width="26" height="20" rx="7" stroke="#fff" stroke-width="2.6"/>
+        <circle cx="-5" cy="1" r="2.4" fill="#fff"/><circle cx="5" cy="1" r="2.4" fill="#fff"/>
+        <path d="M0 -9v-6" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+      </g>
+      <g transform="translate(396 176)">
+        <circle r="30" fill="rgba(25,211,176,0.12)" stroke="rgba(25,211,176,0.7)" stroke-width="1.6"/>
+        <rect x="-13" y="-9" width="26" height="20" rx="7" stroke="#fff" stroke-width="2.6"/>
+        <circle cx="-5" cy="1" r="2.4" fill="#fff"/><circle cx="5" cy="1" r="2.4" fill="#fff"/>
+        <path d="M0 -9v-6" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+      </g>
+      <g transform="translate(396 286)">
+        <circle r="30" fill="rgba(255,181,71,0.1)" stroke="rgba(255,181,71,0.75)" stroke-width="1.6"/>
+        <rect x="-13" y="-9" width="26" height="20" rx="7" stroke="#fff" stroke-width="2.6"/>
+        <circle cx="-5" cy="1" r="2.4" fill="#fff"/><circle cx="5" cy="1" r="2.4" fill="#fff"/>
+        <path d="M0 -9v-6" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+      </g>
+      <!-- the third pocket is frozen: one key pulled the brake -->
+      <g transform="translate(436 262)">
+        <circle r="11" fill="#2a1d0b" stroke="#ffb547" stroke-width="1.6"/>
+        <path d="M-3.5 -4v8M3.5 -4v8" stroke="#ffb547" stroke-width="2.6" stroke-linecap="round"/>
+      </g>
+    </g>
+  </svg>
+
+  <div class="text">
+    <div class="eyebrow">Post-quantum agent treasury · built on Safe</div>
+    <div class="brand">
+      <svg viewBox="0 0 88 88"><use href="#mark"/></svg>
+      <div class="word">Cap<span>weir</span></div>
+    </div>
+    <div class="tagline">Quantum-safe guardrails <br class="s">for AI agent treasuries</div>
+    <div class="sub">Give agents a controlled flow of funds, not keys.</div>
+    <div class="chips">
+      <div class="chip"><i style="background:var(--violet);color:var(--violet)"></i>ECDSA + SLH-DSA root</div>
+      <div class="chip"><i style="background:var(--teal);color:var(--teal)"></i>Capped agent pockets</div>
+      <div class="chip"><i style="background:var(--amber);color:var(--amber)"></i>One-key brakes</div>
+      <div class="chip"><i style="background:var(--rose);color:var(--rose)"></i>PQ escape hatch</div>
+    </div>
+  </div>
+
+  <div class="foot"><span>Safe 1.4.1 · 1.5.0 &nbsp;|&nbsp; SLH-DSA, NIST FIPS 205 &nbsp;|&nbsp; x402</span><span>Apache-2.0</span></div>
+</div>
+
+<script>
+  const layout = new URLSearchParams(location.search).get('layout') ?? 'banner';
+  document.getElementById('card').classList.add(layout);
+</script>
+</body>
+</html>

@@ -25,6 +25,7 @@ compat/.work/
 # Demo
 demo/.env
 demo/deployments/local.json
+demo/deployments/base-sepolia.json
 
 # Keeper: the operator's config and state
 keeper/keeper.json

@@ -20,6 +20,7 @@
 <p align="center">
   <a href="#why">Why</a> ·
   <a href="#how-it-works">How it works</a> ·
+  <a href="#live-on-base-sepolia">Live run</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#use-the-sdk">SDK</a> ·
   <a href="#how-it-is-tested">Tests</a> ·
@@ -33,7 +34,7 @@
 <p align="center">
   <img src="docs/assets/demo.svg" alt="A recorded run of the demo. A Safe vault with an ECDSA key and a post-quantum key gives an AI agent a pocket of at most $0.03 per window. The agent buys market data over x402 until the window's budget runs out, the keeper refills the pocket in the next window, and the owner freezes everything with the post-quantum key alone." width="100%">
 </p>
-<p align="center"><sub>A real run of <a href="demo/README.md"><code>demo/</code></a> on a local fork of Base Sepolia, with the pauses shortened. <a href="#quick-start">Run it yourself</a>: it needs no funds.</sub></p>
+<p align="center"><sub>A real run of <a href="demo/README.md"><code>demo/</code></a> on a local fork of Base Sepolia, with the pauses shortened. <a href="#live-on-base-sepolia">See it live on Base Sepolia</a>, or <a href="#quick-start">run it yourself</a>: it needs no funds.</sub></p>
 
 A weir is a low dam that lets a river through at a controlled rate. Capweir does the same for money: each agent gets
 a capped budget that refills every window, and the treasury behind it stays locked by a hybrid root, a hardware-wallet
@@ -107,6 +108,27 @@ flowchart LR
 
 The design, the threat model and the known limitations are in [docs/architecture.md](docs/architecture.md).
 
+## Live on Base Sepolia
+
+The same demo ran on Base Sepolia itself on 6 December 2026, with the [x402.org](https://x402.org) facilitator
+settling the payments. Every step is a transaction on BaseScan:
+
+| Step | What happened on-chain | BaseScan |
+|---|---|---|
+| **Vault** | A Safe owned by an ECDSA key and a PQOwner (SLH-DSA-SHA2-128s), threshold 2, funded with $0.50 of test USDC. | [vault](https://sepolia.basescan.org/address/0xD3d93bb975198eacC689025bd6Da8d70b6B066b7) · [funding](https://sepolia.basescan.org/tx/0x2cb40e6fbd43748a1145194f96f3d6986a879f743636d3d36c40971cdf45fee6) |
+| **Pocket** | Both keys give the agent at most $0.03 per 60 s window. The 7,856-byte SLH-DSA signature is checked on-chain: 1.11M gas, calldata included. | [grant](https://sepolia.basescan.org/tx/0x54196ab58c1001f3351d0cd080ec0aa5eb986fab58203dafb83dc4f63f332fe3) · [agent pocket](https://sepolia.basescan.org/address/0x507cE3E5263730E3F24135188E52e115CE246b68) |
+| **Window 1** | The keeper tops the pocket up, and the agent buys market data over x402, $0.01 a call, until the budget runs out. | [refill](https://sepolia.basescan.org/tx/0x036c64eab34286c90effea7ba33a1ff36dcbff34f2049c90171dcbe36d9c0386) · payments [1](https://sepolia.basescan.org/tx/0x85ac3645fc99afdb9225c3ba4d3ecafc310c96e77073a722a9d9fd5a0f17bca0) [2](https://sepolia.basescan.org/tx/0xbd49670efea4be42d878cdcaee379368960ba3c875ae0fb92c07fe54f5fc8a2c) [3](https://sepolia.basescan.org/tx/0x3e5117e62446a4d176d7e47b2ec04b4e28a4e7bfe7d4796f9009eb2ed2636bff) |
+| **Window 2** | The budget resets, and the agent pays through the SDK's pocket guard. | [refill](https://sepolia.basescan.org/tx/0xd9d8bfa862ad524e3e1ae8ec0684a9341712e4b4f8f8a63d4f2b2c537328945e) · [payment](https://sepolia.basescan.org/tx/0xcc5eb3542faac21648bb6ce2c7962d8fd8b90a34b2ee55f2dd1ba774e6a766a4) |
+| **Brake** | The owner freezes every pocket with the post-quantum key alone, and the keeper relays the signed message: 970k gas. | [freeze](https://sepolia.basescan.org/tx/0x4b5b5ad389ab7663f42fe55ef05b38615760dca74926f3b612c836f263ee6dc5) |
+| **Frozen** | The agent spends the $0.02 left in its pocket and nothing more. A refill reverts with `Frozen()`. | payments [1](https://sepolia.basescan.org/tx/0x4f4279338de9aff9a300bbb6ac44e6fd3e1d5fe86ee57fdd61b822fe41280b20) [2](https://sepolia.basescan.org/tx/0x1d6a869629cc73c3edcbd1bbd09fc49813875e2d4a4e22e709153223148498c2) |
+
+The agent paid $0.06 in all. The vault keeps the other $0.44, frozen until both keys agree. Contracts:
+[PQOwner](https://sepolia.basescan.org/address/0xc2D5716A0831a9b1d96EBeA6Ddc2f9484dDbd6c4) ·
+[SLH-DSA verifier](https://sepolia.basescan.org/address/0x3fce16cb293bf1d7fba85543ef5486edd3bc918b) ·
+[PocketModule](https://sepolia.basescan.org/address/0x9586a02035039733aa7c50821f42fa38b0b38125) ·
+[EscapeHatchModule](https://sepolia.basescan.org/address/0xa1ff2018f33b44e60070dcc7f4198506efac3d3e) ·
+[VaultSetup](https://sepolia.basescan.org/address/0xd737b4f771f0bb050a9fd789fdeb3b7f18a0d32d).
+
 ## Quick start
 
 You need [Foundry](https://getfoundry.sh) 1.x and Node.js 22.18 or newer, which runs the TypeScript directly.
@@ -123,7 +145,7 @@ npm run demo:local                       # terminal 2: the run shown above
 ```
 
 To run it live on Base Sepolia, fund one relayer address from a faucet and run `npm run demo:live`. Every step then
-prints a BaseScan link; see [demo/README.md](demo/README.md).
+prints a BaseScan link, as in the [run above](#live-on-base-sepolia); see [demo/README.md](demo/README.md).
 
 **Run the tests:**
 

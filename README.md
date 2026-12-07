@@ -364,7 +364,8 @@ docs/architecture.md        design, threat model, limitations
 - [ ] Track SP 800-230 to its final version
 - [ ] Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles, plus value-at-risk limits)
 - [ ] Root-key UX: an offline signing app around `tools/slh-dsa`, hardware and HSM signing
-- [ ] EIP-8141 frame transactions and leanSPHINCS once Hegotá and I* ship (EIP-8288 aggregation)
+- [ ] EIP-8141 frame transactions (planned for Hegotá), leanSPHINCS transactions (J* on the Strawmap) and aggregation
+  as in draft EIP-8288
 - [ ] External audit
 
 ## Security

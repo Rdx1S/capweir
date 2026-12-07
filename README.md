@@ -241,10 +241,10 @@ across a restart.
 
 </details>
 
-The package is not on npm yet. Inside this repository the SDK runs as TypeScript, from `sdk/src/index.ts`. For
-another project, `npm pack` in `sdk/` builds the package. Node, Vite, webpack, Rspack, Parcel and Next.js take it
-without settings and ship the signer's worker and WebAssembly module on their own; esbuild has to be told where the
-two are. [`compat/`](compat/README.md) tests each of them.
+Inside this repository the SDK runs as TypeScript, from `sdk/src/index.ts`. Installed from npm, it works without
+settings in Node and in the browser builds of Vite, webpack, Rspack, Parcel and Next.js, which ship the signer's worker
+and WebAssembly module on their own; esbuild has to be told where the two are. [`compat/`](compat/README.md) tests each
+of them.
 
 ## Measured gas
 

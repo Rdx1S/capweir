@@ -5,6 +5,7 @@ pragma solidity ^0.8.28;
 import {Enum, Safe} from "@safe-global/safe-contracts/Safe.sol";
 import {SafeProxy} from "@safe-global/safe-contracts/proxies/SafeProxy.sol";
 import {SafeProxyFactory} from "@safe-global/safe-contracts/proxies/SafeProxyFactory.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {PQTestBase} from "./PQTestBase.sol";
 
 /// @notice Deploys real Safe contracts and signs Safe transactions with ECDSA and SLH-DSA owners. The suite runs on
@@ -34,6 +35,18 @@ abstract contract SafeTestBase is PQTestBase {
         );
         SafeProxy proxy = factory.createProxyWithNonce(address(singleton), initializer, _saltNonce++);
         return Safe(payable(address(proxy)));
+    }
+
+    /// @dev The gas the test's last call used as a transaction. With `isolate = true` (foundry.toml) that call ran as a
+    /// transaction of its own, so this is what its receipt would show: the 21,000 base and the calldata included,
+    /// refunds deducted, and none of the gas the test itself spends around the call.
+    function _lastTxGas() internal view returns (uint256) {
+        assertTrue(vm.isIsolateMode(), "transaction gas needs isolate = true");
+        Vm.Gas memory gas = vm.lastFrameGas();
+        int256 used = int256(uint256(gas.gasTotalUsed)) + gas.gasStateUsed;
+        int256 refund = gas.gasRefunded > 0 ? int256(gas.gasRefunded) : int256(0);
+        if (refund > used / 5) refund = used / 5;
+        return uint256(used - refund);
     }
 
     function _txHash(Safe safe, address to, uint256 value, bytes memory data) internal view returns (bytes32) {

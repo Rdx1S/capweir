@@ -113,10 +113,8 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures {
 
     function test_gas_verify() public {
         (bytes memory pk, bytes32 message, bytes memory sig) = _vector(0);
-        uint256 before = gasleft();
-        bool ok = verifier.verify(pk, message, sig);
-        uint256 used = before - gasleft();
-        assertTrue(ok);
-        emit log_named_uint("SLH-DSA-SHA2-128-24 verify (execution gas)", used);
+        assertTrue(verifier.verify(pk, message, sig));
+        // The verifier's own execution. It depends on the message: gas/VerifyGas.t.sol samples many.
+        emit log_named_uint("SLH-DSA-SHA2-128-24 verifier execution gas, this vector", vm.lastFrameGas().gasTotalUsed);
     }
 }

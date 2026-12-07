@@ -137,9 +137,11 @@ contract PQGuardTest is SafeTestBase {
 
     function test_twoEcdsaKeysAndThePqKeyTransact() public {
         bytes memory signatures = _sigs(_txHash(safe, bob, 1 ether, ""), 2, true);
-        uint256 before = gasleft();
         assertTrue(_exec(safe, bob, 1 ether, "", signatures));
-        emit log_named_uint("guarded execTransaction (2 ECDSA + SLH-DSA), transaction gas", before - gasleft());
+        emit log_named_uint(
+            "guarded Safe transfer (2 ECDSA + SLH-DSA), the Safe's first, to a new account, transaction gas",
+            _lastTxGas()
+        );
         assertEq(bob.balance, 1 ether);
     }
 

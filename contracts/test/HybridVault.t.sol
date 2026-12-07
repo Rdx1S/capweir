@@ -87,11 +87,31 @@ contract HybridVaultTest is HybridVaultBase {
     function test_transferNeedsEcdsaAndPq() public {
         bytes32 txHash = _txHash(safe, bob, 1 ether, "");
         bytes memory signatures = _pack(_two(OwnerSig(alice, false, _ecdsa(aliceKey, txHash)), _pqSafeSig(txHash)));
-        uint256 before = gasleft();
         assertTrue(_exec(safe, bob, 1 ether, "", signatures));
-        emit log_named_uint("hybrid execTransaction (ECDSA + SLH-DSA), transaction gas", before - gasleft());
-        emit log_named_uint("packed signatures, bytes", signatures.length);
         assertEq(bob.balance, 1 ether);
+    }
+
+    /// @dev The steady cost of a root transaction: a transfer to an account that exists, from a Safe that has
+    /// transacted before. A Safe's first transaction also creates its nonce slot, and a transfer to a never-used
+    /// address creates that account; both cost more. Verification depends on the message signed, so its share is
+    /// logged for this signature.
+    function test_gas_transfer() public {
+        vm.deal(bob, 1);
+        assertTrue(_execHybrid(bob, 1 ether, ""));
+
+        bytes32 txHash = _txHash(safe, bob, 1 ether, "");
+        bytes memory pqSig = _pqSign(pqSecretKey, pqOwner.digest(txHash));
+        bytes memory signatures =
+            _pack(_two(OwnerSig(alice, false, _ecdsa(aliceKey, txHash)), OwnerSig(address(pqOwner), true, pqSig)));
+        assertTrue(_exec(safe, bob, 1 ether, "", signatures));
+        uint256 txGas = _lastTxGas();
+        assertTrue(verifier.verify(abi.encodePacked(pqOwner.publicKey()), pqOwner.digest(txHash), pqSig));
+        uint256 verification = vm.lastFrameGas().gasTotalUsed;
+
+        emit log_named_uint("hybrid Safe transfer (ECDSA + SLH-DSA-SHA2-128s), transaction gas", txGas);
+        emit log_named_uint("  of which the verifier's execution, for this signature", verification);
+        emit log_named_uint("  the rest of the transaction", txGas - verification);
+        emit log_named_uint("packed signatures, bytes", signatures.length);
     }
 
     function test_ecdsaAloneCannotMoveFunds() public {

@@ -10,10 +10,15 @@ optimizer = true
 optimizer_runs = 200
 # Tests sign with real SLH-DSA keys through the TypeScript SDK (vm.ffi -> node).
 ffi = true
-# Each top-level call from a test runs as its own transaction, so the gas the tests log includes the 21,000 base and
-# the calldata.
+# Each top-level call from a test runs as its own transaction, so vm.lastFrameGas() after it gives what a receipt
+# would show: the 21,000 base and the calldata included.
 isolate = true
 fs_permissions = [{ access = "read", path = "./test/fixtures" }]
+
+# Verification gas sampled over many signed messages, kept out of the suite because signing them takes a while:
+# FOUNDRY_PROFILE=gas forge test -vv
+[profile.gas]
+test = "gas"
 
 [fmt]
 line_length = 120

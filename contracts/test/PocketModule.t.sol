@@ -103,11 +103,19 @@ contract PocketModuleTest is SafeTestBase {
     function test_refill_topsUpToCap() public {
         vm.expectEmit(address(pockets));
         emit PocketModule.Refilled(address(safe), ID, agent, CAP);
-        uint256 before = gasleft();
         assertEq(pockets.refill(address(safe), ID), CAP);
-        emit log_named_uint("pocket refill (ERC-20), transaction gas", before - gasleft());
+        // The pocket held nothing, so the transfer creates its balance.
+        emit log_named_uint("refill of an empty pocket (ERC-20), transaction gas", _lastTxGas());
         assertEq(usdc.balanceOf(agent), CAP);
         assertEq(usdc.balanceOf(address(safe)), 1_000e6 - CAP);
+    }
+
+    function test_gas_refillOfAPocketThatHoldsFunds() public {
+        pockets.refill(address(safe), ID);
+        _spend(CAP / 2);
+        vm.warp(vm.getBlockTimestamp() + DAY);
+        assertEq(pockets.refill(address(safe), ID), CAP / 2);
+        emit log_named_uint("refill of a pocket that holds funds (ERC-20), transaction gas", _lastTxGas());
     }
 
     function test_refill_budgetIsPerWindow() public {

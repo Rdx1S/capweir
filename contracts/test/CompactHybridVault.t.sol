@@ -31,16 +31,35 @@ contract CompactHybridVaultTest is SafeTestBase {
         assertEq(pqSig.length, 3856);
         bytes memory signatures = _signatures(txHash, pqSig);
 
-        uint256 before = gasleft();
         assertTrue(_exec(safe, bob, 1 ether, "", signatures));
-        emit log_named_uint("hybrid execTransaction (ECDSA + SLH-DSA-SHA2-128-24), transaction gas", before - gasleft());
-        emit log_named_uint("packed signatures, bytes", signatures.length);
         assertEq(bob.balance, 1 ether);
 
         // A fresh ECDSA signature for the next transaction does not carry the old SLH-DSA signature with it.
         bytes memory replay = _signatures(_txHash(safe, bob, 1 ether, ""), pqSig);
         vm.expectRevert(bytes("GS024"));
         this.execAgain(replay);
+    }
+
+    /// @dev As HybridVaultTest.test_gas_transfer, with the compact set: a transfer to an account that exists, from a
+    /// Safe that has transacted before.
+    function test_gas_transfer() public {
+        if (!_setUpVault()) return;
+        vm.deal(bob, 1);
+        bytes32 first = _txHash(safe, bob, 0.5 ether, "");
+        assertTrue(_exec(safe, bob, 0.5 ether, "", _signatures(first, _sign(pqOwner.digest(first)))));
+
+        bytes32 txHash = _txHash(safe, bob, 1 ether, "");
+        bytes memory pqSig = _sign(pqOwner.digest(txHash));
+        bytes memory signatures = _signatures(txHash, pqSig);
+        assertTrue(_exec(safe, bob, 1 ether, "", signatures));
+        uint256 txGas = _lastTxGas();
+        assertTrue(pqOwner.verifier().verify(abi.encodePacked(pqOwner.publicKey()), pqOwner.digest(txHash), pqSig));
+        uint256 verification = vm.lastFrameGas().gasTotalUsed;
+
+        emit log_named_uint("hybrid Safe transfer (ECDSA + SLH-DSA-SHA2-128-24), transaction gas", txGas);
+        emit log_named_uint("  of which the verifier's execution, for this signature", verification);
+        emit log_named_uint("  the rest of the transaction", txGas - verification);
+        emit log_named_uint("packed signatures, bytes", signatures.length);
     }
 
     function execAgain(bytes memory signatures) external {

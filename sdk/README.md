@@ -11,7 +11,7 @@ Post-quantum root keys for Safe, and budget-aware signing for AI agents. The Typ
 | | |
 |---|---|
 | **SLH-DSA keys** | `generatePQKeyPair`, `signPQ` and `verifyPQ` for SLH-DSA-SHA2-128s (NIST FIPS 205), on [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum). `pqOwnerDigest` and `signForPQOwner` sign for a PQOwner contract. |
-| **Compact signer** | `createCompactPQSigner`: SLH-DSA-SHA2-128-24 (NIST SP 800-230, draft) in WebAssembly, spread over Web Workers in a browser or worker threads in Node. About 4 s per signature on a 10-core laptop, and ~150k gas to verify on chain. |
+| **Compact signer** | `createCompactPQSigner`: SLH-DSA-SHA2-128-24 (NIST SP 800-230, draft) in WebAssembly, spread over Web Workers in a browser or worker threads in Node. About 4 s per signature on a 10-core laptop, and ~143k gas to verify on chain. |
 | **Passkey root key** | `createPasskeyRootKey`, `unlockPasskeyRootKey` and `recoverPasskeyRootKey`: the seed is derived from a passkey through the WebAuthn PRF extension each time the key signs. Nothing secret is stored. |
 | **Safe signatures** | `packSafeSignatures` packs ECDSA and contract signatures in the order Safe checks them. |
 | **Brakes and the escape hatch** | `freezeDigest`, `freezePocketCall`, `initiateDigest` and `recoverDigest`: the EIP-712 messages that freeze pockets, start a migration to PQ-only ownership, or start a recovery to the backup key. |

@@ -13,7 +13,7 @@ import type { Hex } from 'viem';
 import { nodeProcess } from './node.ts';
 import { IN_A_BUNDLE, type Job, WorkerPool, workersAt } from './pool.ts';
 
-/** The compact parameter set. Its on-chain verifier is `SlhDsaSha2_128_24Verifier` (~150k gas). */
+/** The compact parameter set. Its on-chain verifier is `SlhDsaSha2_128_24Verifier` (~143k gas). */
 export const COMPACT_PQ_SCHEME = 'SLH-DSA-SHA2-128-24';
 export const COMPACT_PQ_PUBLIC_KEY_BYTES = 32;
 export const COMPACT_PQ_SECRET_KEY_BYTES = 64;

@@ -20,11 +20,12 @@ assumption available. Public keys are 32 bytes in both sets.
 | Parameters | h = 63, d = 7, a = 12, k = 14, w = 16 | h = 22, d = 1, a = 24, k = 6, w = 4 |
 | Signatures per key | 2^64 (unlimited in practice) | at most 2^24 |
 | Signature | 7,856 bytes | 3,856 bytes |
-| Verification | ~800k gas | ~150k gas |
+| Verification | ~777k gas on average (721k–853k) | ~143k gas on average (139k–148k) |
 | Signing | ~1 s in JavaScript (noble), any FIPS 205 implementation or HSM | ~4 s once per key; ~0.9 s per signature with the key's 16 KiB tree cache, ~5 s without (Rust, 10 cores) |
 
-Owners depend on the `IPQVerifier` interface only, so leanSPHINCS or the final SP 800-230 sets can be added
-without touching account logic.
+A PQOwner reaches its verifier through the `IPQVerifier` interface and holds a 32-byte public key, so a scheme such
+as leanSPHINCS or the final SP 800-230 sets can be added as a new verifier and a new PQOwner, which a Safe
+transaction swaps in, without touching account logic.
 
 ### PQOwner
 
@@ -159,10 +160,10 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
 
 - **No ZK compression of single signatures.** A post-quantum proof (STARK) is 128-512 KB and costs millions of gas
   (EIP-8288 motivation), more than verifying the signature directly. A SNARK wrapper (Groth16, KZG) is small but
-  breaks under a quantum computer, which defeats the purpose. Aggregation only pays off at mempool scale; EIP-8288
-  will provide it at the protocol level.
+  breaks under a quantum computer, which defeats the purpose. Aggregation only pays off at mempool scale; draft
+  EIP-8288 proposes it at the protocol level.
 - **Two parameter sets behind one interface.** FIPS 205 128s is standardized, has no practical signature limit and
-  works with existing signers and HSMs. The SP 800-230 draft set cuts a root transaction from ~1.05M to ~331k gas
+  works with existing signers and HSMs. The SP 800-230 draft set cuts a root transaction from ~974k to ~277k gas
   and halves calldata, for a hard limit of 2^24 signatures per key and slower signing. A vault root signs a few
   times a day at most: 2^24 signatures last 46 years at 1,000 a day and about 4,600 years at 10 a day. The set fits
   roots that sign rarely and never fits keys that sign per payment.

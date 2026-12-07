@@ -98,7 +98,7 @@ flowchart LR
 
 | | What it gives you |
 |---|---|
-| 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A stolen key can at most start a timelocked migration, which the owner cancels with both keys; a quantum attacker who derives the ECDSA key still can't touch the vault. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~150k gas to verify. |
+| 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A stolen key can at most start a timelocked migration, which the owner cancels with both keys; a quantum attacker who derives the ECDSA key still can't touch the vault. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~143k gas to verify. |
 | 💧 **Capped pockets**<br><sub>`PocketModule`</sub> | Each agent spends from its own hot wallet, which the vault tops up to `cap` at most once per window. What the pocket already holds counts, so an agent spends at most `cap` per window, and `2 × cap` across a window boundary. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent gets no more than that until a guardian freezes it. |
 | 🛑 **One-key brakes** | Any guardian can freeze every pocket, with an ECDSA key directly or with the post-quantum key through a signed message that any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full threshold, PQ key included. |
 | 🚪 **Escape hatch and backup key**<br><sub>`EscapeHatchModule`</sub> | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. When the PQ key is lost, a backup PQ key kept offline starts a timelocked recovery. The Safe keeps its address, and cancelling either needs both keys. |
@@ -248,23 +248,30 @@ of them.
 
 ## Measured gas
 
-Foundry, solc 0.8.28, optimizer 200 runs. Signature verification and PQGuard's checks are execution gas; the transfer
-and the refill are whole transactions, with the 21,000 base and the calldata included.
+Foundry, solc 0.8.28, optimizer 200 runs, Cancun rules. Verification and PQGuard's checks are the contracts' own
+execution gas. The transfer and the refills are transactions as a receipt would show them, with the 21,000 base and
+the calldata included.
 
 | Operation | SLH-DSA-SHA2-128s | SLH-DSA-SHA2-128-24 (SP 800-230 draft) |
 |---|---|---|
-| Signature verification | ~800k (7,856-byte signature) | ~150k (3,856-byte signature) |
-| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | ~1.05M, including ~8 KB of calldata | ~331k, including ~4 KB of calldata |
-| Pocket refill (ERC-20) | ~88k | ~88k |
-| PQGuard's checks per Safe transaction | ~20k | ~20k |
+| Signature verification | 777k on average, 721k–853k (7,856-byte signature) | 143k on average, 139k–148k (3,856-byte signature) |
+| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | 974k: 771k of verification and 203k for the rest, with ~8 KB of calldata | 277k: 141k of verification and 136k for the rest, with ~4 KB of calldata |
+| Pocket refill (ERC-20), when the pocket holds funds / is empty | 68k / 85k | 68k / 85k |
+| PQGuard's checks per Safe transaction | ~21k | ~21k |
+
+Verification depends on the message signed: the first row gives the mean and range over 64 and 32 signed messages,
+which `FOUNDRY_PROFILE=gas forge test -vv` repeats in `contracts/`. A transfer therefore costs its verification plus
+the rest, about 203k with the standard set and 136k with the compact one. It was measured as a transfer to an account
+that exists, from a Safe that has transacted before. A Safe's first transaction also creates its nonce slot, and a
+transfer to a never-used address creates that account, so both cost more.
 
 Root operations are rare by design: setting budgets, freezing, migrating. Even the standard set is affordable on L1
-and negligible on L2s, and the compact set cuts a root transaction by two thirds. In exchange, a compact key must never
+and negligible on L2s, and the compact set cuts a root transaction by about 70%. In exchange, a compact key must never
 sign more than 2^24 messages, signing is heavier, and NIST does not approve the draft sets for general-purpose use.
 
 ## How it is tested
 
-- **149 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+- **152 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
 - **100% of the contracts' lines, statements, branches and functions** run under `forge coverage`.
 - **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
@@ -359,7 +366,7 @@ docs/architecture.md        design, threat model, limitations
 ## Roadmap
 
 - [x] Hybrid root, capped pockets, one-key brakes, escape hatch and one-transaction setup on an unmodified Safe
-- [x] The compact SLH-DSA-SHA2-128-24 verifier (~150k gas), the Rust signer and the SDK's WebAssembly signer
+- [x] The compact SLH-DSA-SHA2-128-24 verifier (~143k gas), the Rust signer and the SDK's WebAssembly signer
 - [x] Keeper, PQGuard for multisigs, a root key held by a passkey, a backup post-quantum key, the x402 pocket guard
 - [ ] Track SP 800-230 to its final version
 - [ ] Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles, plus value-at-risk limits)

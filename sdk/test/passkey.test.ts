@@ -379,8 +379,12 @@ window.loaded = true;
     await browser.send('WebAuthn.enable', { enableUI: false });
   });
   after(async () => {
-    await browser?.close();
-    await server?.close();
+    // The server closes even if Chrome does not, or its open connections keep the test process alive.
+    try {
+      await browser?.close();
+    } finally {
+      await server?.close();
+    }
   });
 
   test('keeps a root key in a passkey: derived through PRF, never stored, recovered from the public key', async () => {

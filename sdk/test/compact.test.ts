@@ -295,8 +295,12 @@ window.loaded = true;
       await browser.until('window.loaded === true');
     });
     after(async () => {
-      await browser?.close();
-      await server?.close();
+      // The server closes even if Chrome does not, or its open connections keep the test process alive.
+      try {
+        await browser?.close();
+      } finally {
+        await server?.close();
+      }
     });
 
     test('signs the PQOwner vector without cross-origin isolation', async () => {

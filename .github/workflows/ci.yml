@@ -17,6 +17,7 @@ jobs:
   contracts:
     name: Contracts on Safe ${{ matrix.safe }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +59,7 @@ jobs:
   sdk:
     name: SDK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: sdk
@@ -81,6 +83,7 @@ jobs:
   keeper:
     name: Keeper
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -108,6 +111,7 @@ jobs:
   demo:
     name: Demo
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -133,6 +137,7 @@ jobs:
   signer:
     name: Rust signer
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: tools/slh-dsa

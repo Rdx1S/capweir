@@ -37,17 +37,14 @@ contract SlhDsaSha2_128_24Verifier is IPQVerifier {
         if (pk.length != PK_BYTES || sig.length != SIG_BYTES) return false;
         assembly {
             let s := sig.offset
-            let ok := 0
-            {
-                // H_msg (FIPS 205, Section 11.2.1): MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M'), m).
-                mstore(0x00, calldataload(s)) // R
-                mstore(0x10, calldataload(pk.offset)) // PK.seed || PK.root
-                mstore(0x30, 0) // M' starts with toByte(0, 1) || toByte(0, 1): no context
-                mstore(0x32, message)
-                ok := staticcall(gas(), 0x02, 0x00, 0x52, 0x20, 0x20)
-                mstore(0x40, 0) // MGF1 counter 0: m = 21 bytes fit one block
-                ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x44, 0x00, 0x20))
-            }
+            // H_msg (FIPS 205, Section 11.2.1): MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M'), m).
+            mstore(0x00, calldataload(s)) // R
+            mstore(0x10, calldataload(pk.offset)) // PK.seed || PK.root
+            mstore(0x30, 0) // M' starts with toByte(0, 1) || toByte(0, 1): no context
+            mstore(0x32, message)
+            let ok := staticcall(gas(), 0x02, 0x00, 0x52, 0x20, 0x20) // every hash after this one ANDs its success in
+            mstore(0x40, 0) // MGF1 counter 0: m = 21 bytes fit one block
+            ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x44, 0x00, 0x20))
             let leaf := and(shr(88, mload(0x00)), 0x3fffff) // idx_leaf
             {
                 let digest := mload(0x00)
@@ -58,7 +55,8 @@ contract SlhDsaSha2_128_24Verifier is IPQVerifier {
                 mstore(0x120, 0)
                 {
                     let base := or(shl(64, leaf), 0x3000000000000000000000000) // FORS_TREE on layer 0, key pair idx_leaf
-                    for { let t := 0 } lt(t, 6) { t := add(t, 1) } {
+                    let t := 0
+                    for {} lt(t, 6) { t := add(t, 1) } {
                         let idx := and(shr(sub(232, mul(24, t)), digest), 0xffffff)
                         let ti := or(shl(24, t), idx) // t * 2^a + idx
                         let p := add(s, add(0x10, mul(t, 0x190)))
@@ -307,7 +305,8 @@ contract SlhDsaSha2_128_24Verifier is IPQVerifier {
                         ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x76, add(0x156, shl(4, t)), 0x20))
                     }
                     mstore(0x136, or(shl(64, leaf), 0x4000000000000000000000000)) // FORS_ROOTS
-                    ok := and(ok, staticcall(gas(), 0x02, 0x100, 0xb6, 0xe0, 0x20))
+                    // T_k over the roots the loop wrote, as many as it ran: t ends at k.
+                    ok := and(ok, staticcall(gas(), 0x02, 0x100, add(0x56, shl(4, t)), 0xe0, 0x20))
                 }
             }
             {
@@ -996,7 +995,7 @@ contract SlhDsaSha2_128_24Verifier is IPQVerifier {
                     ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x76, 0x66, 0x20))
                     mstore(0x46, shr(128, calldataload(add(xp, 0x150))))
                 }
-                mstore(0x36, or(xbase, or(0x1600000000, shr(22, leaf))))
+                mstore(0x36, or(xbase, 0x1600000000))
                 ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x76, 0xe0, 0x20))
             }
             if iszero(ok) { revert(0x00, 0x00) } // a failed hash leaves its input in place: never decide on it

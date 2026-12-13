@@ -100,7 +100,7 @@ const call = (src: string, len: string | number, out: string) =>
 /// calldata of the j-th authentication node. Each hash leaves its output where the next level reads it: at 0x56 when
 /// it is a left child, at 0x66 when it is a right one, and the sibling goes in the other half. A sibling for the
 /// left half is written as a word ending at 0x66, which zeroes the tail of ADRSc; the ADRSc of the next level is
-/// written right after.
+/// written right after. When `indexOf` is `bitsOf`, the index has `levels` bits and the top's tree index is 0.
 function climb(
   levels: number,
   leaf: { src: string; len: string | number },
@@ -124,7 +124,9 @@ function climb(
       call(src, len, "0x66"),
       `mstore(0x46, shr(128, ${auth}))`,
       `}`,
-      `mstore(0x36, or(${base}, or(${hex(BigInt(j + 1) << 32n)}, shr(${j + 1}, ${indexOf}))))`,
+      j + 1 === levels && indexOf === bitsOf
+        ? `mstore(0x36, or(${base}, ${hex(BigInt(j + 1) << 32n)}))`
+        : `mstore(0x36, or(${base}, or(${hex(BigInt(j + 1) << 32n)}, shr(${j + 1}, ${indexOf}))))`,
     );
   }
   L.push(call("0x00", H_LEN, rootOut));
@@ -238,17 +240,14 @@ function verifier(p: ParamSet, twin: boolean): string {
   const B: string[] = [];
   B.push(
     `let s := sig.offset`,
-    `let ok := 0`,
-    `{`,
     `// H_msg (FIPS 205, Section 11.2.1): MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M'), m).`,
     `mstore(0x00, calldataload(s)) // R`,
     `mstore(0x10, calldataload(pk.offset)) // PK.seed || PK.root`,
     `mstore(0x30, 0) // M' starts with toByte(0, 1) || toByte(0, 1): no context`,
     `mstore(0x32, message)`,
-    `ok := staticcall(gas(), 0x02, 0x00, 0x52, 0x20, 0x20)`,
+    `let ok := staticcall(gas(), 0x02, 0x00, 0x52, 0x20, 0x20) // every hash after this one ANDs its success in`,
     `mstore(0x40, 0) // MGF1 counter 0: m = ${m} bytes fit one block`,
     call("0x00", 0x44, "0x00"),
-    `}`,
     `let leaf := and(shr(${leafShift}, mload(0x00)), ${hex(ones(p.hp))}) // idx_leaf`,
   );
   if (p.d > 1) B.push(`let tree := and(shr(${treeShift}, mload(0x00)), ${hex(ones(treeBits))}) // idx_tree`);
@@ -266,7 +265,8 @@ function verifier(p: ParamSet, twin: boolean): string {
   B.push(
     `{`,
     `let base := or(${keyPair}, ${hex(3n << 96n)}) // FORS_TREE on layer 0, key pair idx_leaf`,
-    `for { let t := 0 } lt(t, ${p.k}) { t := add(t, 1) } {`,
+    `let t := 0`,
+    `for {} lt(t, ${p.k}) { t := add(t, 1) } {`,
     `let idx := and(shr(sub(${256 - p.a}, mul(${p.a}, t)), digest), ${hex(ones(p.a))})`,
     `let ti := or(shl(${p.a}, t), idx) // t * 2^a + idx`,
     `let p := add(s, add(0x10, mul(t, ${hex(forsTreeBytes)})))`,
@@ -275,7 +275,8 @@ function verifier(p: ParamSet, twin: boolean): string {
     ...climb(p.a, { src: "0x00", len: F_LEN }, "idx", "ti", "base", (j) => `add(p, ${hex(16 + 16 * j)})`, `add(${hex(T_VALUES)}, shl(4, t))`),
     `}`,
     `mstore(0x136, or(${keyPair}, ${hex(4n << 96n)})) // FORS_ROOTS`,
-    call("0x100", T_VALUES - 0x100 + p.k * N, OUT),
+    `// T_k over the roots the loop wrote, as many as it ran: t ends at k.`,
+    call("0x100", `add(${hex(T_VALUES - 0x100)}, shl(4, t))`, OUT),
     ...(twin ? [`if inject { mstore(${OUT}, forced) }`] : []),
     `}`,
     `}`,

@@ -31,17 +31,14 @@ contract SlhDsaSha2_128sTwin {
         require(pk.length == PK_BYTES && sig.length == SIG_BYTES);
         assembly {
             let s := sig.offset
-            let ok := 0
-            {
-                // H_msg (FIPS 205, Section 11.2.1): MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M'), m).
-                mstore(0x00, calldataload(s)) // R
-                mstore(0x10, calldataload(pk.offset)) // PK.seed || PK.root
-                mstore(0x30, 0) // M' starts with toByte(0, 1) || toByte(0, 1): no context
-                mstore(0x32, message)
-                ok := staticcall(gas(), 0x02, 0x00, 0x52, 0x20, 0x20)
-                mstore(0x40, 0) // MGF1 counter 0: m = 30 bytes fit one block
-                ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x44, 0x00, 0x20))
-            }
+            // H_msg (FIPS 205, Section 11.2.1): MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M'), m).
+            mstore(0x00, calldataload(s)) // R
+            mstore(0x10, calldataload(pk.offset)) // PK.seed || PK.root
+            mstore(0x30, 0) // M' starts with toByte(0, 1) || toByte(0, 1): no context
+            mstore(0x32, message)
+            let ok := staticcall(gas(), 0x02, 0x00, 0x52, 0x20, 0x20) // every hash after this one ANDs its success in
+            mstore(0x40, 0) // MGF1 counter 0: m = 30 bytes fit one block
+            ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x44, 0x00, 0x20))
             let leaf := and(shr(16, mload(0x00)), 0x1ff) // idx_leaf
             let tree := and(shr(32, mload(0x00)), 0x3fffffffffffff) // idx_tree
             {
@@ -53,7 +50,8 @@ contract SlhDsaSha2_128sTwin {
                 mstore(0x120, 0)
                 {
                     let base := or(or(shl(104, tree), shl(64, leaf)), 0x3000000000000000000000000) // FORS_TREE on layer 0, key pair idx_leaf
-                    for { let t := 0 } lt(t, 14) { t := add(t, 1) } {
+                    let t := 0
+                    for {} lt(t, 14) { t := add(t, 1) } {
                         let idx := and(shr(sub(244, mul(12, t)), digest), 0xfff)
                         let ti := or(shl(12, t), idx) // t * 2^a + idx
                         let p := add(s, add(0x10, mul(t, 0xd0)))
@@ -182,7 +180,8 @@ contract SlhDsaSha2_128sTwin {
                         ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x76, add(0x156, shl(4, t)), 0x20))
                     }
                     mstore(0x136, or(or(shl(104, tree), shl(64, leaf)), 0x4000000000000000000000000)) // FORS_ROOTS
-                    ok := and(ok, staticcall(gas(), 0x02, 0x100, 0x136, 0xe0, 0x20))
+                    // T_k over the roots the loop wrote, as many as it ran: t ends at k.
+                    ok := and(ok, staticcall(gas(), 0x02, 0x100, add(0x56, shl(4, t)), 0xe0, 0x20))
                     if inject { mstore(0xe0, forced) }
                 }
             }
@@ -1758,7 +1757,7 @@ contract SlhDsaSha2_128sTwin {
                     ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x76, 0x66, 0x20))
                     mstore(0x46, shr(128, calldataload(add(xp, 0x80))))
                 }
-                mstore(0x36, or(xbase, or(0x900000000, shr(9, leaf))))
+                mstore(0x36, or(xbase, 0x900000000))
                 ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x76, 0xe0, 0x20))
                 leaf := and(tree, 0x1ff)
                 tree := shr(9, tree)

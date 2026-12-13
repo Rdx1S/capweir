@@ -9,6 +9,7 @@ import {HashFailures} from "./utils/HashFailures.sol";
 contract SlhDsaSha2_128sVerifierTest is HashFailures {
     uint256 internal constant VECTORS = 4;
     uint256 internal constant SIG_BYTES = 7856;
+    uint256 private constant LEAVES = (1 << 9) - 1; // a layer's leaf index has h' = 9 bits
 
     SlhDsaSha2_128sVerifier internal verifier;
     string internal json;
@@ -56,6 +57,7 @@ contract SlhDsaSha2_128sVerifierTest is HashFailures {
         assertFalse(verifier.verify(pk, message, longSig));
         assertFalse(verifier.verify(new bytes(31), message, sig));
         assertFalse(verifier.verify(new bytes(33), message, sig));
+        assertFalse(verifier.verify(bytes.concat(pk, hex"00"), message, sig)); // the right key, then a byte more
         assertFalse(verifier.verify(pk, message, ""));
     }
 
@@ -89,6 +91,42 @@ contract SlhDsaSha2_128sVerifierTest is HashFailures {
         // Before any step of a WOTS+ chain: 2 for the message digest, 14 FORS trees of 13, their root, and for each
         // of the 7 layers a WOTS+ key and 9 up its tree.
         assertGt(hashes, 255);
+    }
+
+    /// @dev Up a tree each level is written out twice, once for each value of its bit of the layer's leaf index, and
+    ///      one signature takes one of them in each layer. A verification goes on after a failed hash, so failing the
+    ///      third hash, the first of FORS, runs all seven climbs of a signature after a failure: over the vectors, both
+    ///      versions of each level.
+    function test_stopsAfterAFailedHashOnBothSidesOfEveryLevel() public {
+        uint256 ones;
+        uint256 zeros;
+        for (uint256 i; i < VECTORS; ++i) {
+            (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);
+            _failEachHash(address(verifier), abi.encodeCall(verifier.verify, (pk, message, sig)), 3);
+            (uint256 tree, uint256 leaf) = _indices(pk, message, sig);
+            for (uint256 layer; layer < 7; ++layer) {
+                ones |= leaf;
+                zeros |= ~leaf & LEAVES;
+                leaf = tree & LEAVES;
+                tree >>= 9;
+            }
+        }
+        assertEq(ones, LEAVES, "a bit of the leaf index that no layer of any vector sets");
+        assertEq(zeros, LEAVES, "a bit of the leaf index that every layer of every vector sets");
+    }
+
+    /// @dev idx_tree and idx_leaf: the 54 and 9 bits of H_msg after md's 21 bytes (FIPS 205, Algorithm 20; m = 30
+    ///      bytes, one MGF1 block).
+    function _indices(bytes memory pk, bytes32 message, bytes memory sig)
+        private
+        pure
+        returns (uint256 tree, uint256 leaf)
+    {
+        bytes16 r = bytes16(bytes32(sig));
+        bytes32 inner = sha256(abi.encodePacked(r, pk, bytes2(0), message));
+        uint256 digest = uint256(sha256(abi.encodePacked(r, bytes16(bytes32(pk)), inner, bytes4(0))));
+        tree = (digest >> 32) & ((1 << 54) - 1);
+        leaf = (digest >> 16) & LEAVES;
     }
 
     function test_gas_verify() public {

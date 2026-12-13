@@ -13,6 +13,7 @@ import {HashFailures} from "./utils/HashFailures.sol";
 contract SlhDsaSha2_128_24VerifierTest is HashFailures {
     uint256 internal constant VECTORS = 16;
     uint256 internal constant SIG_BYTES = 3856;
+    uint256 private constant LEAVES = (1 << 22) - 1; // idx_leaf has h' = 22 bits
 
     SlhDsaSha2_128_24Verifier internal verifier;
     string internal json;
@@ -76,6 +77,7 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures {
         assertFalse(verifier.verify(pk, message, new bytes(7856))); // an SLH-DSA-SHA2-128s-sized signature
         assertFalse(verifier.verify(new bytes(31), message, sig));
         assertFalse(verifier.verify(new bytes(33), message, sig));
+        assertFalse(verifier.verify(bytes.concat(pk, hex"00"), message, sig)); // the right key, then a byte more
         assertFalse(verifier.verify(pk, message, ""));
     }
 
@@ -122,6 +124,31 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures {
         // Before any step of a WOTS+ chain: 2 for the message digest, 6 FORS trees of 25, their root, one for the
         // WOTS+ key and 22 up the tree.
         assertGt(hashes, 176);
+    }
+
+    /// @dev Up the tree each level is written out twice, once for each value of its bit of idx_leaf, and one signature
+    ///      takes one of them. A verification goes on after a failed hash, so failing the third hash, the first of
+    ///      FORS, runs the whole climb of a signature after a failure: over every vector, both versions of each level.
+    function test_stopsAfterAFailedHashOnBothSidesOfEveryLevel() public {
+        uint256 ones;
+        uint256 zeros;
+        for (uint256 i; i < VECTORS; ++i) {
+            (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);
+            _failEachHash(address(verifier), abi.encodeCall(verifier.verify, (pk, message, sig)), 3);
+            uint256 leaf = _leafIndex(pk, message, sig);
+            ones |= leaf;
+            zeros |= ~leaf & LEAVES;
+        }
+        assertEq(ones, LEAVES, "a bit of idx_leaf that no vector sets");
+        assertEq(zeros, LEAVES, "a bit of idx_leaf that every vector sets");
+    }
+
+    /// @dev idx_leaf: the 22 bits of H_msg after md's 18 bytes (FIPS 205, Algorithm 20; m = 21 bytes, one MGF1 block).
+    function _leafIndex(bytes memory pk, bytes32 message, bytes memory sig) private pure returns (uint256) {
+        bytes16 r = bytes16(bytes32(sig));
+        bytes32 inner = sha256(abi.encodePacked(r, pk, bytes2(0), message));
+        bytes32 digest = sha256(abi.encodePacked(r, bytes16(bytes32(pk)), inner, bytes4(0)));
+        return (uint256(digest) >> 88) & LEAVES;
     }
 
     function test_gas_verify() public {

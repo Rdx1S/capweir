@@ -276,7 +276,7 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 
 ## How it is tested
 
-- **160 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+- **162 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
 - **100% of the lines, statements, branches and functions in `contracts/src`** run under `forge coverage`.
 - **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
@@ -318,7 +318,10 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   both of its sides. A test twin of each, written by the generator from the same code, matches the loop-based
   verifiers of v0.1.0 root for root on random signatures and on chosen messages whose checksums no signature
   reaches. The gas each vector's verification takes is pinned, so a change in what verification costs fails a test
-  too, even one that adds work whose result nothing reads.
+  too, even one that adds work whose result nothing reads. Each vector also verifies in calldata other encoders could
+  send: the key and the signature laid out in the other order or off the 32-byte grid, padding that is not zero, the
+  calldata cut at the signature's last byte. A verifier that read them from where the standard encoding puts them
+  would pass every other test.
 - End to end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0. The
   SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the
   two versions: v1.5.0 calls the PQOwner's `isValidSignature(bytes32,bytes)` where v1.4.1 calls the legacy form,

@@ -3,11 +3,12 @@ pragma solidity ^0.8.28;
 
 import {SlhDsaSha2_128sVerifier} from "../src/verifiers/SlhDsaSha2_128sVerifier.sol";
 import {VmSafe} from "forge-std/Vm.sol";
+import {CalldataEncodings} from "./utils/CalldataEncodings.sol";
 import {HashFailures} from "./utils/HashFailures.sol";
 
 /// @notice Known-answer tests against signatures from an independent FIPS 205 implementation
 ///         (noble-post-quantum, see test/fixtures and sdk/scripts/gen-fixtures.ts).
-contract SlhDsaSha2_128sVerifierTest is HashFailures {
+contract SlhDsaSha2_128sVerifierTest is HashFailures, CalldataEncodings {
     uint256 internal constant VECTORS = 4;
     uint256 internal constant SIG_BYTES = 7856;
     uint256 private constant LEAVES = (1 << 9) - 1; // a layer's leaf index has h' = 9 bits
@@ -138,6 +139,15 @@ contract SlhDsaSha2_128sVerifierTest is HashFailures {
             address(verifier).staticcall(abi.encodeCall(verifier.verify, (pk, message, sig)));
         assertTrue(ok);
         assertEq(result, abi.encode(true));
+    }
+
+    /// @dev Other encoders may put the tails elsewhere, pad with other bytes or end the calldata with the signature.
+    ///      Every vector, since which branch reads a node depends on the indices.
+    function test_answersAlikeInOtherCalldataEncodings() public view {
+        for (uint256 i; i < VECTORS; ++i) {
+            (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);
+            _checkEncodings(address(verifier), pk, message, sig);
+        }
     }
 
     /// @dev The verifier's own execution gas on each vector, pinned. It depends on the message, so the published

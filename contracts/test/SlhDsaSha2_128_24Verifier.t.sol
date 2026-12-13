@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {PQOwner} from "../src/PQOwner.sol";
 import {SlhDsaSha2_128_24Verifier} from "../src/verifiers/SlhDsaSha2_128_24Verifier.sol";
 import {VmSafe} from "forge-std/Vm.sol";
+import {CalldataEncodings} from "./utils/CalldataEncodings.sol";
 import {HashFailures} from "./utils/HashFailures.sol";
 
 /// @notice Known-answer tests for the SP 800-230 (draft) parameter set. noble-post-quantum supports only w = 16, so the
@@ -11,7 +12,7 @@ import {HashFailures} from "./utils/HashFailures.sol";
 ///         against noble on SLH-DSA-SHA2-128s. One more vector comes from another project's implementations
 ///         (test/fixtures/slh-dsa-sha2-128-24-third-party.json names its source, license and provenance), and
 ///         tools/slh-dsa reproduces it byte for byte.
-contract SlhDsaSha2_128_24VerifierTest is HashFailures {
+contract SlhDsaSha2_128_24VerifierTest is HashFailures, CalldataEncodings {
     uint256 internal constant VECTORS = 16;
     uint256 internal constant SIG_BYTES = 3856;
     uint256 private constant LEAVES = (1 << 22) - 1; // idx_leaf has h' = 22 bits
@@ -160,6 +161,15 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures {
             address(verifier).staticcall(abi.encodeCall(verifier.verify, (pk, message, sig)));
         assertTrue(ok);
         assertEq(result, abi.encode(true));
+    }
+
+    /// @dev Other encoders may put the tails elsewhere, pad with other bytes or end the calldata with the signature.
+    ///      Every vector, since which branch reads a node depends on the indices.
+    function test_answersAlikeInOtherCalldataEncodings() public view {
+        for (uint256 i; i < VECTORS; ++i) {
+            (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);
+            _checkEncodings(address(verifier), pk, message, sig);
+        }
     }
 
     /// @dev The verifier's own execution gas on each vector, pinned. It depends on the message, so the published

@@ -53,6 +53,32 @@ contract OddAnswerToken {
     }
 }
 
+/// @dev A pocket held by a contract, such as a smart account. When the native coin arrives, it passes the coin on and
+///      asks for another refill from inside the transfer.
+contract ReenteringAgent {
+    PocketModule internal immutable _pockets;
+    address internal immutable _safe;
+    bytes32 internal immutable _id;
+    address payable internal immutable _sink;
+    bool public entered;
+    uint256 public nestedRefill;
+
+    constructor(PocketModule pockets_, address safe_, bytes32 id_, address payable sink_) {
+        _pockets = pockets_;
+        _safe = safe_;
+        _id = id_;
+        _sink = sink_;
+    }
+
+    receive() external payable {
+        (bool ok,) = _sink.call{value: msg.value}("");
+        require(ok, "sink");
+        if (entered) return;
+        entered = true;
+        nestedRefill = _pockets.refill(_safe, _id);
+    }
+}
+
 /// @notice Pocket logic on a single-owner Safe (the hybrid threshold is covered in HybridVault.t.sol).
 contract PocketModuleTest is SafeTestBase {
     PocketModule internal pockets;
@@ -224,6 +250,25 @@ contract PocketModuleTest is SafeTestBase {
         _asSafe(address(pockets), abi.encodeCall(PocketModule.setPocket, (gasId, agent, address(0), 0.05 ether, DAY)));
         assertEq(pockets.refill(address(safe), gasId), 0.05 ether);
         assertEq(agent.balance, 0.05 ether);
+    }
+
+    /// @dev The coin reaches an agent that is a contract before refill returns. Passed on, it no longer shows in the
+    ///      pocket's balance, so only the window, opened before the transfer, keeps a refill from inside it from paying
+    ///      another cap: and that one another, until the Safe is empty.
+    function test_refill_anAgentThatReentersGetsNothingMore() public {
+        bytes32 gasId = keccak256("gas");
+        vm.deal(address(safe), 1 ether);
+        address payable sink = payable(makeAddr("sink"));
+        ReenteringAgent smartAgent = new ReenteringAgent(pockets, address(safe), gasId, sink);
+        _asSafe(
+            address(pockets),
+            abi.encodeCall(PocketModule.setPocket, (gasId, address(smartAgent), address(0), 0.05 ether, DAY))
+        );
+        assertEq(pockets.refill(address(safe), gasId), 0.05 ether);
+        assertTrue(smartAgent.entered(), "the agent called refill from inside the transfer");
+        assertEq(smartAgent.nestedRefill(), 0, "and that refill moved nothing");
+        assertEq(sink.balance, 0.05 ether);
+        assertEq(address(safe).balance, 0.95 ether);
     }
 
     function test_refill_tokenWithoutReturnValue() public {

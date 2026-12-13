@@ -276,7 +276,7 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 
 ## How it is tested
 
-- **162 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+- **163 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
 - **100% of the lines, statements, branches and functions in `contracts/src`** run under `forge coverage`.
 - **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
@@ -347,7 +347,10 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   Of the changes the two tools make, the suites pass only on ones that cannot matter: `== 0` to `<= 0` or `!= 0` to
   `> 0` on an unsigned number, a constant made immutable, a narrower type that still holds every value, a check that
   the lines after it repeat, and in assembly an offset or a size moved within the room the code leaves, a loop bound
-  moved within its step, or a zero written as a one into a byte the code overwrites before reading it.
+  moved within its step, or a zero written as a one into a byte the code overwrites before reading it. Neither tool
+  reorders statements or pins an argument to a fixed place in calldata, so those changes have tests of their own: a
+  refill that paid before opening its window, which an agent contract that re-enters from the transfer could repeat
+  until the Safe is empty, and a verifier that reads its arguments where the standard encoding puts them.
 - The SDK's pocket guard was checked the same way with Stryker. Its tests catch 94% of the changes, and what is
   left is equivalent, a message's text, or caught only by the test that runs on anvil.
 

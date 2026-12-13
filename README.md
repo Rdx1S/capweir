@@ -270,6 +270,10 @@ Written out, the verifiers are larger, so deploying one costs more: 3.5M gas for
 1.9M for the compact one (0.5M before). That happens once per chain, since every PQOwner can point to the same
 deployment, and pays for itself after about 17 and 27 verifications.
 
+The SLH-DSA-SHA2-128-24 verifier of [SPHINCS-](https://github.com/nconsigny/SPHINCS-) takes 136k on average
+(129k–139k) on the same 17 signatures, the 16 test vectors and one of SPHINCS-'s own, against 92k (87k–94k) for this
+one. `contracts/scripts/bench-sphincs-minus.sh` fetches SPHINCS-'s verifier at a pinned commit and runs both.
+
 Root operations are rare by design: setting budgets, freezing, migrating. Even the standard set is affordable on L1
 and negligible on L2s, and the compact set cuts a root transaction by about 70%. In exchange, a compact key must never
 sign more than 2^24 messages, signing is heavier, and NIST does not approve the draft sets for general-purpose use.
@@ -372,7 +376,7 @@ contracts/                  Foundry project
   src/PQGuard.sol           keeps the PQ signature mandatory in multisigs
   src/VaultSetup.sol        one-transaction vault setup (delegatecalled by Safe.setup)
   test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures
-  scripts/                  the verifier generator; the suite on Safe v1.5.0; mutation testing
+  scripts/                  the verifier generator; the suite on Safe v1.5.0; mutation testing; the SPHINCS- bench
 sdk/                        TypeScript SDK, @capweir/sdk (viem + noble-post-quantum)
   src/pq.ts                 key generation, signing, PQOwner digests
   src/compact/              the compact set in WebAssembly, on Web Workers or worker threads

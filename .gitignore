@@ -2,6 +2,8 @@
 contracts/out/
 contracts/cache/
 contracts/broadcast/
+# Third-party code that scripts/bench-sphincs-minus.sh fetches
+contracts/bench/vendor/
 
 # Node
 node_modules/

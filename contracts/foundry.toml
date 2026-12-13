@@ -20,5 +20,9 @@ fs_permissions = [{ access = "read", path = "./test/fixtures" }]
 [profile.gas]
 test = "gas"
 
+# SPHINCS-'s SLH-DSA-SHA2-128-24 verifier against this one on the same signatures: scripts/bench-sphincs-minus.sh
+[profile.bench]
+test = "bench"
+
 [fmt]
 line_length = 120

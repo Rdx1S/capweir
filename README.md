@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Rdx1S/capweir/actions/workflows/ci.yml"><img src="https://github.com/Rdx1S/capweir/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="#how-it-is-tested"><img src="https://img.shields.io/badge/coverage-100%25-3ddc97" alt="Coverage: 100% of lines and branches"></a>
+  <a href="#how-it-is-tested"><img src="https://img.shields.io/badge/coverage-100%25-3ddc97" alt="Coverage: 100% of the lines and branches in contracts/src"></a>
   <a href="#how-it-works"><img src="https://img.shields.io/badge/Safe-v1.4.1%20%7C%20v1.5.0-12ff80" alt="Safe v1.4.1 and v1.5.0"></a>
   <a href="https://csrc.nist.gov/pubs/fips/205/final"><img src="https://img.shields.io/badge/SLH--DSA-NIST%20FIPS%20205-7c5cff" alt="SLH-DSA, NIST FIPS 205"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
@@ -117,10 +117,10 @@ settling the payments. Every step is a transaction on BaseScan:
 | Step | What happened on-chain | BaseScan |
 |---|---|---|
 | **Vault** | A Safe owned by an ECDSA key and a PQOwner (SLH-DSA-SHA2-128s), threshold 2, funded with $0.50 of test USDC. | [vault](https://sepolia.basescan.org/address/0x6D57B1B79d7c7e1f1933be6f6c6b7d7407769E12) · [funding](https://sepolia.basescan.org/tx/0xe2bee39798ad544e05cfd546ef3db8be6efa0873df1bc03370bd01af6c92f999) |
-| **Pocket** | Both keys give the agent at most $0.03 per 60 s window. The 7,856-byte SLH-DSA signature is checked on-chain: 1.15M gas, calldata included. | [grant](https://sepolia.basescan.org/tx/0xfe14314fbe38de000f0c0703c18d16a5f08aa962a7ea107a469a56a3901ae9bb) · [agent pocket](https://sepolia.basescan.org/address/0x507cE3E5263730E3F24135188E52e115CE246b68) |
+| **Pocket** | Both keys give the agent at most $0.03 per 60 s window. The 7,856-byte SLH-DSA signature is checked on-chain: 1.15M gas with v0.1.0's verifier, calldata included. | [grant](https://sepolia.basescan.org/tx/0xfe14314fbe38de000f0c0703c18d16a5f08aa962a7ea107a469a56a3901ae9bb) · [agent pocket](https://sepolia.basescan.org/address/0x507cE3E5263730E3F24135188E52e115CE246b68) |
 | **Window 1** | The keeper tops the pocket up, and the agent buys market data over x402, $0.01 a call, until the budget runs out. | [refill](https://sepolia.basescan.org/tx/0x3f74a474a0486f4f4374ad81419449d0709f5126551af3780b014f7d907efcea) · payments [1](https://sepolia.basescan.org/tx/0xa08e818df5e2ff4720d32c3a88b3e87601d729aca846f658ce740de25126cd92) [2](https://sepolia.basescan.org/tx/0x3e64dfa41ca4d74ed93e113384a1bb2f8773bb766a30a936188eacf8afa0e9ac) [3](https://sepolia.basescan.org/tx/0x05292395f71530ce6eab271db367420b6c5a5ce987e1e31c27385d6dc66feb1d) |
 | **Window 2** | The budget resets, and the agent pays through the SDK's pocket guard. | [refill](https://sepolia.basescan.org/tx/0xb07d9ab2081a81add4b186297c4a818fe6a4f39b89d047efd21b8a6816829a4f) · [payment](https://sepolia.basescan.org/tx/0xd5faa7b2f6e4953036978163a839ef695389696651f18f75a054f59ace6aee07) |
-| **Brake** | The owner freezes every pocket with the post-quantum key alone, and the keeper relays the signed message: 952k gas. | [freeze](https://sepolia.basescan.org/tx/0xe25c2be84d6ff3c6ac732886dbe62ba775dff158d9059551f8d8a3f0c1ededa8) |
+| **Brake** | The owner freezes every pocket with the post-quantum key alone, and the keeper relays the signed message: 952k gas, with v0.1.0's verifier too. | [freeze](https://sepolia.basescan.org/tx/0xe25c2be84d6ff3c6ac732886dbe62ba775dff158d9059551f8d8a3f0c1ededa8) |
 | **Frozen** | The agent spends the $0.02 left in its pocket and nothing more. A refill reverts with `Frozen()`. | payments [1](https://sepolia.basescan.org/tx/0x286e1afb6985371d667194660a44149de87dec1f901f30c614382b1b5c00b60e) [2](https://sepolia.basescan.org/tx/0xffc475db8c4766e8914f6341c2c075af63d2856e4aa7ee6edd25e36683fa3ab2) |
 
 The agent paid $0.06 in all. The vault keeps the other $0.44, frozen until both keys agree. Contracts:
@@ -255,15 +255,16 @@ the calldata included.
 | Operation | SLH-DSA-SHA2-128s | SLH-DSA-SHA2-128-24 (SP 800-230 draft) |
 |---|---|---|
 | Signature verification | 593k on average, 549k–653k (7,856-byte signature) | 92k on average, 89k–96k (3,856-byte signature) |
-| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | 792k: 588k of verification and 203k for the rest, with ~8 KB of calldata | 226k: 90k of verification and 136k for the rest, with ~4 KB of calldata |
+| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | 797k on average, 752k–856k: verification and 203k for the rest, with ~8 KB of calldata | 228k on average, 225k–232k: verification and 136k for the rest, with ~4 KB of calldata |
 | Pocket refill (ERC-20), when the pocket holds funds / is empty | 68k / 85k | 68k / 85k |
 | PQGuard's checks per Safe transaction | ~21k | ~21k |
 
 Verification depends on the message signed: the first row gives the mean and range over 64 and 32 signed messages,
-which `FOUNDRY_PROFILE=gas forge test -vv` repeats in `contracts/`. A transfer therefore costs its verification plus
-the rest, about 203k with the standard set and 136k with the compact one. It was measured as a transfer to an account
-that exists, from a Safe that has transacted before. A Safe's first transaction also creates its nonce slot, and a
-transfer to a never-used address creates that account, so both cost more.
+which `FOUNDRY_PROFILE=gas forge test -vv` repeats in `contracts/`. The rest of a transfer does not, so the second row
+adds it to that mean and range: 203k with the standard set and 136k with the compact one, from one measured transfer
+each (792k and 226k). They were transfers to an account that exists, from a Safe that has transacted before. A Safe's
+first transaction also creates its nonce slot, and a transfer to a never-used address creates that account, so both
+cost more.
 
 Written out, the verifiers are larger, so deploying one costs more: 3.5M gas for the 128s verifier (0.5M before) and
 1.9M for the compact one (0.5M before). That happens once per chain, since every PQOwner can point to the same
@@ -275,9 +276,9 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 
 ## How it is tested
 
-- **156 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+- **158 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
-- **100% of the contracts' lines, statements, branches and functions** run under `forge coverage`.
+- **100% of the lines, statements, branches and functions in `contracts/src`** run under `forge coverage`.
 - **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
   was reviewed as equivalent.
 - **Known-answer vectors** from independent implementations:
@@ -309,12 +310,14 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 - The SDK's WebAssembly signer reproduces the native vectors byte for byte, in Node's worker threads and in the
   Web Workers of Chrome, Firefox and WebKit, and generates the same keys and tree caches.
 - Fuzzing: flipping any single bit of a signature must make it invalid.
-- Both verifiers are generated by [`gen-verifiers.mts`](contracts/scripts/gen-verifiers.mts), and CI fails if
-  the committed ones differ from what it writes. Their code is written out, so every written-out branch needs a
-  signature that takes it: the compact set's 16 vectors reach each of them, and the 128s vectors reach theirs
-  across the hypertree's seven layers. If any SHA-256 call fails, verification reverts. A test twin of each,
-  written by the generator from the same code, matches the loop-based verifiers of v0.1.0 root for root on random
-  signatures and on chosen messages whose checksums no signature reaches.
+- Both verifiers are generated by [`gen-verifiers.mts`](contracts/scripts/gen-verifiers.mts), and CI fails if the
+  committed ones differ from what it writes. Their code is written out, so every written-out branch needs a
+  signature that takes it: the compact set's 16 vectors reach each of them, and the 128s vectors reach theirs across
+  the hypertree's seven layers. If any SHA-256 call fails, verification reverts. The tests fail a signature's hashes
+  one at a time, and an early one of every vector, so each written-out level of a tree runs after a failed hash on
+  both of its sides. A test twin of each, written by the generator from the same code, matches the loop-based
+  verifiers of v0.1.0 root for root on random signatures and on chosen messages whose checksums no signature
+  reaches.
 - End to end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0. The
   SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the
   two versions: v1.5.0 calls the PQOwner's `isValidSignature(bytes32,bytes)` where v1.4.1 calls the legacy form,
@@ -327,7 +330,8 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 
 <br>
 
-- Coverage (`forge coverage`): the tests run every line, statement and branch of the contracts.
+- Coverage (`forge coverage --no-match-coverage '^test/'`): the tests run every line, statement and branch in
+  `contracts/src`. Without the flag, the report's total also counts the reference verifiers and helpers in `test/`.
 - Mutation testing: two scripts change a contract a little at a time and rerun its suites on each change. A change
   the suites still pass is behaviour that no test pins.
   [`mutation-test.sh`](contracts/scripts/mutation-test.sh) runs slither-mutate: a revert in place of a statement,

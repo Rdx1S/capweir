@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {PQOwner} from "../src/PQOwner.sol";
 import {SlhDsaSha2_128_24Verifier} from "../src/verifiers/SlhDsaSha2_128_24Verifier.sol";
+import {VmSafe} from "forge-std/Vm.sol";
 import {HashFailures} from "./utils/HashFailures.sol";
 
 /// @notice Known-answer tests for the SP 800-230 (draft) parameter set. noble-post-quantum supports only w = 16, so the
@@ -151,10 +152,47 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures {
         return (uint256(digest) >> 88) & LEAVES;
     }
 
-    function test_gas_verify() public {
+    /// @dev Exactly one ABI word comes back: a caller that checks the size of the return data, as assembly callers
+    ///      often do, gets the 32 bytes it expects.
+    function test_returnsOneWord() public view {
         (bytes memory pk, bytes32 message, bytes memory sig) = _vector(0);
-        assertTrue(verifier.verify(pk, message, sig));
-        // The verifier's own execution. It depends on the message: gas/VerifyGas.t.sol samples many.
-        emit log_named_uint("SLH-DSA-SHA2-128-24 verifier execution gas, this vector", vm.lastFrameGas().gasTotalUsed);
+        (bool ok, bytes memory result) =
+            address(verifier).staticcall(abi.encodeCall(verifier.verify, (pk, message, sig)));
+        assertTrue(ok);
+        assertEq(result, abi.encode(true));
+    }
+
+    /// @dev The verifier's own execution gas on each vector, pinned. It depends on the message, so the published
+    ///      figures sample many more (gas/VerifyGas.t.sol), but any change to what verification costs fails here,
+    ///      work whose result nothing reads included. Coverage instruments the code, so the test skips there.
+    function test_gas_verify() public {
+        vm.skip(vm.isContext(VmSafe.ForgeContext.Coverage), "coverage instruments the code");
+        uint256[VECTORS] memory pinned = [
+            uint256(92_233),
+            93_638,
+            93_621,
+            92_750,
+            94_306,
+            90_638,
+            94_222,
+            90_094,
+            87_261,
+            92_086,
+            93_554,
+            88_656,
+            92_094,
+            92_220,
+            93_643,
+            90_731
+        ];
+        for (uint256 i; i < VECTORS; ++i) {
+            (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);
+            assertTrue(verifier.verify(pk, message, sig));
+            assertEq(
+                vm.lastFrameGas().gasTotalUsed,
+                pinned[i],
+                string.concat("SLH-DSA-SHA2-128-24 verifier gas, vector ", vm.toString(i))
+            );
+        }
     }
 }

@@ -39,7 +39,10 @@ abstract contract SafeTestBase is PQTestBase {
 
     /// @dev The gas the test's last call used as a transaction. With `isolate = true` (foundry.toml) that call ran as a
     /// transaction of its own, so this is what its receipt would show: the 21,000 base and the calldata included,
-    /// refunds deducted, and none of the gas the test itself spends around the call.
+    /// refunds deducted, and none of the gas the test itself spends around the call. Exact under Cancun, the rules the
+    /// tests run on. Under a fork with a calldata floor, `gasTotalUsed` already holds the floor when it binds, while
+    /// the sender pays the larger of the floor and the gas after refunds, EIP-8037's state gas included: there this
+    /// sum can overstate the receipt.
     function _lastTxGas() internal view returns (uint256) {
         assertTrue(vm.isIsolateMode(), "transaction gas needs isolate = true");
         Vm.Gas memory gas = vm.lastFrameGas();

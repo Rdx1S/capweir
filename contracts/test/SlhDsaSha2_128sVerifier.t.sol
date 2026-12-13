@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {SlhDsaSha2_128sVerifier} from "../src/verifiers/SlhDsaSha2_128sVerifier.sol";
+import {VmSafe} from "forge-std/Vm.sol";
 import {HashFailures} from "./utils/HashFailures.sol";
 
 /// @notice Known-answer tests against signatures from an independent FIPS 205 implementation
@@ -129,10 +130,30 @@ contract SlhDsaSha2_128sVerifierTest is HashFailures {
         leaf = (digest >> 16) & LEAVES;
     }
 
-    function test_gas_verify() public {
+    /// @dev Exactly one ABI word comes back: a caller that checks the size of the return data, as assembly callers
+    ///      often do, gets the 32 bytes it expects.
+    function test_returnsOneWord() public view {
         (bytes memory pk, bytes32 message, bytes memory sig) = _vector(0);
-        assertTrue(verifier.verify(pk, message, sig));
-        // The verifier's own execution. It depends on the message: gas/VerifyGas.t.sol samples many.
-        emit log_named_uint("SLH-DSA-SHA2-128s verifier execution gas, this vector", vm.lastFrameGas().gasTotalUsed);
+        (bool ok, bytes memory result) =
+            address(verifier).staticcall(abi.encodeCall(verifier.verify, (pk, message, sig)));
+        assertTrue(ok);
+        assertEq(result, abi.encode(true));
+    }
+
+    /// @dev The verifier's own execution gas on each vector, pinned. It depends on the message, so the published
+    ///      figures sample many more (gas/VerifyGas.t.sol), but any change to what verification costs fails here,
+    ///      work whose result nothing reads included. Coverage instruments the code, so the test skips there.
+    function test_gas_verify() public {
+        vm.skip(vm.isContext(VmSafe.ForgeContext.Coverage), "coverage instruments the code");
+        uint256[VECTORS] memory pinned = [uint256(606_426), 588_234, 613_681, 581_845];
+        for (uint256 i; i < VECTORS; ++i) {
+            (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);
+            assertTrue(verifier.verify(pk, message, sig));
+            assertEq(
+                vm.lastFrameGas().gasTotalUsed,
+                pinned[i],
+                string.concat("SLH-DSA-SHA2-128s verifier gas, vector ", vm.toString(i))
+            );
+        }
     }
 }

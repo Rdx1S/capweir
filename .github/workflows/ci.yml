@@ -27,6 +27,8 @@ jobs:
         with:
           submodules: recursive
       - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.1 # the verifier tests pin gas: a new release should change it only on purpose
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -72,6 +74,8 @@ jobs:
         with:
           submodules: recursive
       - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.1 # the verifier tests pin gas: a new release should change it only on purpose
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -93,6 +97,8 @@ jobs:
         with:
           submodules: recursive
       - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.1 # the verifier tests pin gas: a new release should change it only on purpose
       - uses: actions/setup-node@v7
         with:
           node-version: 24

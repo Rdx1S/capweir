@@ -272,7 +272,8 @@ deployment, and pays for itself after about 17 and 27 verifications.
 
 The SLH-DSA-SHA2-128-24 verifier of [SPHINCS-](https://github.com/nconsigny/SPHINCS-) takes 136k on average
 (129k–139k) on the same 17 signatures, the 16 test vectors and one of SPHINCS-'s own, against 92k (87k–94k) for this
-one. `contracts/scripts/bench-sphincs-minus.sh` fetches SPHINCS-'s verifier at a pinned commit and runs both.
+one, both compiled with this repository's settings. `contracts/scripts/bench-sphincs-minus.sh` fetches SPHINCS-'s
+verifier at a pinned commit and runs both.
 
 Root operations are rare by design: setting budgets, freezing, migrating. Even the standard set is affordable on L1
 and negligible on L2s, and the compact set cuts a root transaction by about 70%. In exchange, a compact key must never
@@ -323,9 +324,9 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   sides. A test twin of each, written by the generator from the same code, matches the loop-based verifiers of v0.1.0
   root for root on random signatures and on chosen messages whose checksums no signature reaches. The gas each vector's
   verification takes is pinned, so a change in what verification costs fails a test too, even one that adds work whose
-  result nothing reads. Each vector also verifies in calldata other encoders could send: the key and the signature laid
-  out in the other order or off the 32-byte grid, padding that is not zero, the calldata cut at the signature's last
-  byte. A verifier that read them from where the standard encoding puts them would pass every other test.
+  result nothing reads. Each vector also verifies in calldata other encoders could send: the key and the signature in
+  the other order, the signature off the 32-byte grid, padding that is not zero, the calldata cut at the signature's
+  last byte. A verifier that read them from where the standard encoding puts them would pass every other test.
 - End to end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0. The
   SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the
   two versions: v1.5.0 calls the PQOwner's `isValidSignature(bytes32,bytes)` where v1.4.1 calls the legacy form,
@@ -353,8 +354,9 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   the lines after it repeat, and in assembly an offset or a size moved within the room the code leaves, a loop bound
   moved within its step, or a zero written as a one into a byte the code overwrites before reading it. Neither tool
   reorders statements or pins an argument to a fixed place in calldata, so those changes have tests of their own: a
-  refill that paid before opening its window, which an agent contract that re-enters from the transfer could repeat
-  until the Safe is empty, and a verifier that reads its arguments where the standard encoding puts them.
+  refill that paid before opening its window, which an agent contract re-entering from a transfer of the native coin
+  could repeat about 60 times in a transaction of 2^24 gas, and again each window, until the Safe is empty; and a
+  verifier that reads its arguments where the standard encoding puts them.
 - The SDK's pocket guard was checked the same way with Stryker. Its tests catch 94% of the changes, and what is
   left is equivalent, a message's text, or caught only by the test that runs on anvil.
 

@@ -254,7 +254,7 @@ contract PocketModuleTest is SafeTestBase {
 
     /// @dev The coin reaches an agent that is a contract before refill returns. Passed on, it no longer shows in the
     ///      pocket's balance, so only the window, opened before the transfer, keeps a refill from inside it from paying
-    ///      another cap: and that one another, until the Safe is empty.
+    ///      another cap: and that one another, as long as the transaction's gas lasts, window after window.
     function test_refill_anAgentThatReentersGetsNothingMore() public {
         bytes32 gasId = keccak256("gas");
         vm.deal(address(safe), 1 ether);

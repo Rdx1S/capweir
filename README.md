@@ -343,7 +343,8 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   swaps the operations, moves each offset and count by one, and takes out each check.
   Of the changes the two tools make, the suites pass only on ones that cannot matter: `== 0` to `<= 0` or `!= 0` to
   `> 0` on an unsigned number, a constant made immutable, a narrower type that still holds every value, a check that
-  the lines after it repeat, and in assembly an offset or a size moved within the room the code leaves.
+  the lines after it repeat, and in assembly an offset or a size moved within the room the code leaves, a loop bound
+  moved within its step, or a zero written as a one into a byte the code overwrites before reading it.
 - The SDK's pocket guard was checked the same way with Stryker. Its tests catch 94% of the changes, and what is
   left is equivalent, a message's text, or caught only by the test that runs on anvil.
 

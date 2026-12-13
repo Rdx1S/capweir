@@ -307,6 +307,9 @@ function verifier(p: ParamSet, twin: boolean): string {
     );
   }
   B.push(
+    `// Where 0x02 is not a precompile, a call reaches an account without code: it succeeds, returns nothing and`,
+    `// leaves every output as it was. So the last hash must have returned its word.`,
+    `ok := and(ok, eq(returndatasize(), 0x20))`,
     `if iszero(ok) { revert(0x00, 0x00) } // a failed hash leaves its input in place: never decide on it`,
     twin
       ? `mstore(0x00, and(mload(${OUT}), not(${hex(ones(128))})))`
@@ -336,7 +339,8 @@ function verifier(p: ParamSet, twin: boolean): string {
     `ADRSc is the 22-byte compressed address ADRS[3] || ADRS[8:16] || ADRS[19] || ADRS[20:32], kept as a 176-bit`,
     `word: layer(8) | tree(64) | type(8) | keypair(32) | chain-or-height(32) | hash-or-index(32).`,
     `One assembly block does all the work, with every tree level and WOTS+ step written out (see`,
-    `scripts/gen-verifiers.mts for the memory layout). A failed SHA-256 call makes it revert.`,
+    `scripts/gen-verifiers.mts for the memory layout). A failed SHA-256 call makes it revert, and so does a chain`,
+    `whose address 0x02 holds no SHA-256 precompile.`,
     ...p.note,
   ].join("\n///      ");
   const body = `${indent(B, 3).join("\n")}`;

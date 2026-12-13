@@ -17,8 +17,10 @@ assumption available. Public keys are 32 bytes in both sets.
 `contracts/scripts/gen-verifiers.mts` writes both as one assembly block each, with every Merkle level written out,
 WOTS+ chains in written-out groups, and fixed memory. The precompile is the only work that has to happen: a call
 costs 100 gas and a hash of one F or H input 108, and the rest is kept to what addresses the next hash. Each hash
-leaves its output where the next one reads it, and no value is masked that a hash reads only in part. CI checks
-that the committed verifiers are what the generator writes. The price is size: deployment costs 3.5M gas for the
+leaves its output where the next one reads it, and no value is masked that a hash reads only in part. A hash that
+fails makes verification revert, and so does a chain whose address 0x02 holds no precompile: a call there reaches an
+account without code, which succeeds, returns nothing and leaves the outputs as they were. CI checks that the
+committed verifiers are what the generator writes. The price is size: deployment costs 3.5M gas for the
 128s verifier and 1.9M for the compact one, once per chain, since PQOwners share a verifier.
 
 | | `SlhDsaSha2_128sVerifier` | `SlhDsaSha2_128_24Verifier` |

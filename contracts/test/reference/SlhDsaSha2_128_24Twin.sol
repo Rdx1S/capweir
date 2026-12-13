@@ -18,7 +18,8 @@ pragma solidity ^0.8.28;
 ///      ADRSc is the 22-byte compressed address ADRS[3] || ADRS[8:16] || ADRS[19] || ADRS[20:32], kept as a 176-bit
 ///      word: layer(8) | tree(64) | type(8) | keypair(32) | chain-or-height(32) | hash-or-index(32).
 ///      One assembly block does all the work, with every tree level and WOTS+ step written out (see
-///      scripts/gen-verifiers.mts for the memory layout). A failed SHA-256 call makes it revert.
+///      scripts/gen-verifiers.mts for the memory layout). A failed SHA-256 call makes it revert, and so does a chain
+///      whose address 0x02 holds no SHA-256 precompile.
 ///      The parameter set is a draft and may change before NIST finalises SP 800-230.
 contract SlhDsaSha2_128_24Twin {
     uint256 private constant PK_BYTES = 32;
@@ -994,6 +995,9 @@ contract SlhDsaSha2_128_24Twin {
                 mstore(0x36, or(xbase, 0x1600000000))
                 ok := and(ok, staticcall(gas(), 0x02, 0x00, 0x76, 0xe0, 0x20))
             }
+            // Where 0x02 is not a precompile, a call reaches an account without code: it succeeds, returns nothing and
+            // leaves every output as it was. So the last hash must have returned its word.
+            ok := and(ok, eq(returndatasize(), 0x20))
             if iszero(ok) { revert(0x00, 0x00) } // a failed hash leaves its input in place: never decide on it
             mstore(0x00, and(mload(0xe0), not(0xffffffffffffffffffffffffffffffff)))
             return(0x00, 0x20)

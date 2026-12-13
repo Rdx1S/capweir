@@ -153,6 +153,11 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures, CalldataEncodings {
         return (uint256(digest) >> 88) & LEAVES;
     }
 
+    function test_revertsWhereThePrecompileIsMissing() public {
+        (bytes memory pk, bytes32 message, bytes memory sig) = _vector(0);
+        _withoutThePrecompile(address(verifier), abi.encodeCall(verifier.verify, (pk, message, sig)));
+    }
+
     /// @dev Exactly one ABI word comes back: a caller that checks the size of the return data, as assembly callers
     ///      often do, gets the 32 bytes it expects.
     function test_returnsOneWord() public view {
@@ -178,22 +183,22 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures, CalldataEncodings {
     function test_gas_verify() public {
         vm.skip(vm.isContext(VmSafe.ForgeContext.Coverage), "coverage instruments the code");
         uint256[VECTORS] memory pinned = [
-            uint256(92_233),
-            93_638,
-            93_621,
-            92_750,
-            94_306,
-            90_638,
-            94_222,
-            90_094,
-            87_261,
-            92_086,
-            93_554,
-            88_656,
-            92_094,
-            92_220,
-            93_643,
-            90_731
+            uint256(92_245),
+            93_650,
+            93_633,
+            92_762,
+            94_318,
+            90_650,
+            94_234,
+            90_106,
+            87_273,
+            92_098,
+            93_566,
+            88_668,
+            92_106,
+            92_232,
+            93_655,
+            90_743
         ];
         for (uint256 i; i < VECTORS; ++i) {
             (bytes memory pk, bytes32 message, bytes memory sig) = _vector(i);

@@ -156,7 +156,9 @@ export async function openPage(url: string): Promise<Page> {
       chrome.kill('SIGKILL');
       await exited;
     }
-    rmSync(profile, { recursive: true, force: true });
+    // Chrome's other processes can outlive it by a moment and still write to the profile: removing it then fails with
+    // ENOTEMPTY, which rmSync retries.
+    rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   };
   try {
     const portFile = join(profile, 'DevToolsActivePort');

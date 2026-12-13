@@ -40,7 +40,7 @@ export const ESCAPE_DELAY = 86_400; // EscapeHatchModule.MIN_DELAY
 export const SERVER_PORT = Number(process.env.DEMO_PORT ?? 4402);
 
 // What a first live run sends from the relayer, measured on a fork: 5 deploys, the Safe and the demo transactions,
-// about 7.2M gas and 38 KB of calldata. Later runs reuse the contracts and need about half; the facilitator pays
-// for x402.
-export const RUN_GAS = 7_500_000n;
-export const RUN_CALLDATA_BYTES = 40_000n;
+// 11 transactions, about 9.8M gas and 52 KB of calldata, 3.5M and 16 KB of them for the 128s verifier, whose code is
+// written out. Later runs reuse the contracts and need a fraction; the facilitator pays for x402.
+export const RUN_GAS = 10_500_000n;
+export const RUN_CALLDATA_BYTES = 55_000n;

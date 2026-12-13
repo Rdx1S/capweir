@@ -6,7 +6,7 @@
 // every code path of the signer except their constants. The 128-24 vectors are signed through the keys' tree caches,
 // and one of them again from scratch, which must give the same bytes.
 //
-// Usage: (cd ../tools/slh-dsa && cargo build --release) && npm run fixtures:128-24   (about 20 s on a laptop)
+// Usage: (cd ../tools/slh-dsa && cargo build --release) && npm run fixtures:128-24   (about 40 s on a laptop)
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,18 +46,22 @@ noble.vectors.forEach((v, i) => {
 });
 console.log(`signer matches ${noble.generator} on SLH-DSA-SHA2-128s (${noble.vectors.length} vectors, both directions)`);
 
-// 2. SLH-DSA-SHA2-128-24: two keys, two messages each (one deterministic, one hedged).
+// 2. SLH-DSA-SHA2-128-24: two keys. Vectors 0 and 1 use the first key and 2 and 3 the second, one deterministic
+//    and one hedged each. Twelve more deterministic vectors, alternating keys, take every written-out branch of the
+//    verifier: the 22 levels of its XMSS tree turn on the bits of the leaf index, and its WOTS+ chains on digits.
 const SET = 'sha2-128-24';
+const VECTORS = 16;
 const cacheDir = mkdtempSync(join(tmpdir(), 'slhdsa-'));
 const caches = [0, 1].map((i) => join(cacheDir, `key-${i}.cache`));
 const keys = [0, 1].map((i) => keygen(SET, seedFor('fixture-128-24-seed', i), caches[i]));
 const vectors: { publicKey: Hex; message: Hex; signature: Hex; deterministic: boolean }[] = [];
-for (let i = 0; i < 4; i++) {
-  const { publicKey, secretKey } = keys[i >> 1];
+for (let i = 0; i < VECTORS; i++) {
+  const key = i < 4 ? i >> 1 : i % 2;
+  const { publicKey, secretKey } = keys[key];
   const message = keccak256(toBytes(`fixture-128-24-message-${i}`));
-  const deterministic = i % 2 === 0;
+  const deterministic = i >= 4 || i % 2 === 0;
   const mode = deterministic ? ['det'] : [];
-  const signature = slhdsa('sign', SET, secretKey, message, ...mode, '--cache', caches[i >> 1]) as Hex;
+  const signature = slhdsa('sign', SET, secretKey, message, ...mode, '--cache', caches[key]) as Hex;
   if (slhdsa('verify', SET, publicKey, message, signature) !== 'true') fail(`128-24 vector ${i} failed its self-check`);
   vectors.push({ publicKey, message, signature, deterministic });
 }

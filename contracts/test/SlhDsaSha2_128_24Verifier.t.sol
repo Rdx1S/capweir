@@ -11,7 +11,7 @@ import {HashFailures} from "./utils/HashFailures.sol";
 ///         (test/fixtures/slh-dsa-sha2-128-24-third-party.json names its source, license and provenance), and
 ///         tools/slh-dsa reproduces it byte for byte.
 contract SlhDsaSha2_128_24VerifierTest is HashFailures {
-    uint256 internal constant VECTORS = 4;
+    uint256 internal constant VECTORS = 16;
     uint256 internal constant SIG_BYTES = 3856;
 
     SlhDsaSha2_128_24Verifier internal verifier;

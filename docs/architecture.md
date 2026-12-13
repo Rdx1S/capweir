@@ -14,13 +14,20 @@ Both verify pure-mode SLH-DSA with an empty context over a 32-byte message, `M' 
 every tweakable hash on the SHA-256 precompile. The scheme is hash-based only, the most conservative post-quantum
 assumption available. Public keys are 32 bytes in both sets.
 
+`contracts/scripts/gen-verifiers.mts` writes both as one assembly block each, with every Merkle level written out,
+WOTS+ chains in written-out groups, and fixed memory. The precompile is the only work that has to happen: a call
+costs 100 gas and a hash of one F or H input 108, and the rest is kept to what addresses the next hash. Each hash
+leaves its output where the next one reads it, and no value is masked that a hash reads only in part. CI checks
+that the committed verifiers are what the generator writes. The price is size: deployment costs 3.5M gas for the
+128s verifier and 1.9M for the compact one, once per chain, since PQOwners share a verifier.
+
 | | `SlhDsaSha2_128sVerifier` | `SlhDsaSha2_128_24Verifier` |
 |---|---|---|
 | Standard | FIPS 205 | NIST SP 800-230, initial public draft (April 2026) |
 | Parameters | h = 63, d = 7, a = 12, k = 14, w = 16 | h = 22, d = 1, a = 24, k = 6, w = 4 |
 | Signatures per key | 2^64 (unlimited in practice) | at most 2^24 |
 | Signature | 7,856 bytes | 3,856 bytes |
-| Verification | ~777k gas on average (721k–853k) | ~143k gas on average (139k–148k) |
+| Verification | ~593k gas on average (549k–653k) | ~92k gas on average (89k–96k) |
 | Signing | ~1 s in JavaScript (noble), any FIPS 205 implementation or HSM | ~4 s once per key; ~0.9 s per signature with the key's 16 KiB tree cache, ~5 s without (Rust, 10 cores) |
 
 A PQOwner reaches its verifier through the `IPQVerifier` interface and holds a 32-byte public key, so the final
@@ -164,7 +171,7 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   breaks under a quantum computer, which defeats the purpose. Aggregation only pays off at mempool scale; draft
   EIP-8288 proposes it at the protocol level.
 - **Two parameter sets behind one interface.** FIPS 205 128s is standardized, has no practical signature limit and
-  works with existing signers and HSMs. The SP 800-230 draft set cuts a root transaction from ~974k to ~277k gas
+  works with existing signers and HSMs. The SP 800-230 draft set cuts a root transaction from ~792k to ~226k gas
   and halves calldata, for a hard limit of 2^24 signatures per key and slower signing. A vault root signs a few
   times a day at most: 2^24 signatures last 46 years at 1,000 a day and about 4,600 years at 10 a day. The set fits
   roots that sign rarely and never fits keys that sign per payment.

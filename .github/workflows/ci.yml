@@ -45,6 +45,10 @@ jobs:
         if: matrix.safe == '1.4.1'
         run: forge fmt --check
         working-directory: contracts
+      - name: The verifiers are what scripts/gen-verifiers.mts generates
+        if: matrix.safe == '1.4.1'
+        run: node scripts/gen-verifiers.mts --check
+        working-directory: contracts
       - name: forge test
         if: matrix.safe == '1.4.1'
         run: forge test

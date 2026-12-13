@@ -98,7 +98,7 @@ flowchart LR
 
 | | What it gives you |
 |---|---|
-| 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A stolen key can at most start a timelocked migration, which the owner cancels with both keys; a quantum attacker who derives the ECDSA key still can't touch the vault. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~143k gas to verify. |
+| 🔐 **Hybrid root**<br><sub>`PQOwner` + an SLH-DSA verifier</sub> | Every Safe transaction needs a hardware-wallet ECDSA signature **and** an SLH-DSA signature (NIST FIPS 205) verified on-chain. A stolen key can at most start a timelocked migration, which the owner cancels with both keys; a quantum attacker who derives the ECDSA key still can't touch the vault. Use the standard SLH-DSA-SHA2-128s, or the compact SLH-DSA-SHA2-128-24 from NIST SP 800-230 (draft), which costs ~92k gas to verify. |
 | 💧 **Capped pockets**<br><sub>`PocketModule`</sub> | Each agent spends from its own hot wallet, which the vault tops up to `cap` at most once per window. What the pocket already holds counts, so an agent spends at most `cap` per window, and `2 × cap` across a window boundary. The budget is the balance, so it works with any payment client (x402, transfers, DeFi), and a compromised agent gets no more than that until a guardian freezes it. |
 | 🛑 **One-key brakes** | Any guardian can freeze every pocket, with an ECDSA key directly or with the post-quantum key through a signed message that any relayer can submit. An agent can quarantine its own pocket. Unfreezing needs the full threshold, PQ key included. |
 | 🚪 **Escape hatch and backup key**<br><sub>`EscapeHatchModule`</sub> | When ECDSA can no longer be trusted, the post-quantum key alone starts a timelocked migration to PQ-only ownership. When the PQ key is lost, a backup PQ key kept offline starts a timelocked recovery. The Safe keeps its address, and cancelling either needs both keys. |
@@ -254,8 +254,8 @@ the calldata included.
 
 | Operation | SLH-DSA-SHA2-128s | SLH-DSA-SHA2-128-24 (SP 800-230 draft) |
 |---|---|---|
-| Signature verification | 777k on average, 721k–853k (7,856-byte signature) | 143k on average, 139k–148k (3,856-byte signature) |
-| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | 974k: 771k of verification and 203k for the rest, with ~8 KB of calldata | 277k: 141k of verification and 136k for the rest, with ~4 KB of calldata |
+| Signature verification | 593k on average, 549k–653k (7,856-byte signature) | 92k on average, 89k–96k (3,856-byte signature) |
+| Hybrid Safe transfer (ECDSA + SLH-DSA, Safe v1.4.1) | 792k: 588k of verification and 203k for the rest, with ~8 KB of calldata | 226k: 90k of verification and 136k for the rest, with ~4 KB of calldata |
 | Pocket refill (ERC-20), when the pocket holds funds / is empty | 68k / 85k | 68k / 85k |
 | PQGuard's checks per Safe transaction | ~21k | ~21k |
 
@@ -265,13 +265,17 @@ the rest, about 203k with the standard set and 136k with the compact one. It was
 that exists, from a Safe that has transacted before. A Safe's first transaction also creates its nonce slot, and a
 transfer to a never-used address creates that account, so both cost more.
 
+Written out, the verifiers are larger, so deploying one costs more: 3.5M gas for the 128s verifier (0.5M before) and
+1.9M for the compact one (0.5M before). That happens once per chain, since every PQOwner can point to the same
+deployment, and pays for itself after about 17 and 27 verifications.
+
 Root operations are rare by design: setting budgets, freezing, migrating. Even the standard set is affordable on L1
 and negligible on L2s, and the compact set cuts a root transaction by about 70%. In exchange, a compact key must never
 sign more than 2^24 messages, signing is heavier, and NIST does not approve the draft sets for general-purpose use.
 
 ## How it is tested
 
-- **153 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+- **156 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
 - **100% of the contracts' lines, statements, branches and functions** run under `forge coverage`.
 - **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
@@ -296,8 +300,8 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 - The compact set is also checked against a vector [SPHINCS-](https://github.com/nconsigny/SPHINCS-) published: one
   of its known-answer vectors, made by its Vulkan signer, which it reports bit-exact with its C reference, and
   accepted by its verifier. Our verifier accepts it, and `tools/slh-dsa` reproduces its key and its signature byte
-  for byte from the same seed (`contracts/test/fixtures/slh-dsa-sha2-128-24-third-party.json`). NIST's ACVP vectors are the check to add if
-  they come to cover the draft sets.
+  for byte from the same seed (`contracts/test/fixtures/slh-dsa-sha2-128-24-third-party.json`). NIST's ACVP
+  vectors are the check to add if they come to cover the draft sets.
 - The Rust signer verifies every signature before releasing it, and its tree cache yields byte-identical
   signatures (Rust tests, the fixture script, and the compact Safe test, which signs through the cache).
   Verification cannot see a fault inside a FORS tree, so `--redundant` (`redundant: true` in the SDK) builds those
@@ -305,6 +309,12 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 - The SDK's WebAssembly signer reproduces the native vectors byte for byte, in Node's worker threads and in the
   Web Workers of Chrome, Firefox and WebKit, and generates the same keys and tree caches.
 - Fuzzing: flipping any single bit of a signature must make it invalid.
+- Both verifiers are generated by [`gen-verifiers.mts`](contracts/scripts/gen-verifiers.mts), and CI fails if
+  the committed ones differ from what it writes. Their code is written out, so every written-out branch needs a
+  signature that takes it: the compact set's 16 vectors reach each of them, and the 128s vectors reach theirs
+  across the hypertree's seven layers. If any SHA-256 call fails, verification reverts. A test twin of each,
+  written by the generator from the same code, matches the loop-based verifiers of v0.1.0 root for root on random
+  signatures and on chosen messages whose checksums no signature reaches.
 - End to end: real Safe transactions signed by an ECDSA key and an SLH-DSA key, on Safe v1.4.1 and v1.5.0. The
   SDK's encodings are cross-checked against Solidity through `vm.ffi`. The contracts need no change between the
   two versions: v1.5.0 calls the PQOwner's `isValidSignature(bytes32,bytes)` where v1.4.1 calls the legacy form,
@@ -342,14 +352,15 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 ```
 contracts/                  Foundry project
   src/verifiers/            SLH-DSA over the SHA-256 precompile: SlhDsaSha2_128sVerifier
-                            (FIPS 205) and SlhDsaSha2_128_24Verifier (SP 800-230 draft)
+                            (FIPS 205) and SlhDsaSha2_128_24Verifier (SP 800-230 draft),
+                            generated by scripts/gen-verifiers.mts
   src/PQOwner.sol           ERC-1271 post-quantum co-signer for Safe (both 1271 forms)
   src/PocketModule.sol      agent budgets, guardians, freezing
   src/EscapeHatchModule.sol timelocked migration to PQ-only owners; recovery to a backup key
   src/PQGuard.sol           keeps the PQ signature mandatory in multisigs
   src/VaultSetup.sol        one-transaction vault setup (delegatecalled by Safe.setup)
   test/                     unit, fuzz and Safe integration tests with real SLH-DSA signatures
-  scripts/                  the suite on Safe v1.5.0; mutation testing with two tools
+  scripts/                  the verifier generator; the suite on Safe v1.5.0; mutation testing
 sdk/                        TypeScript SDK, @capweir/sdk (viem + noble-post-quantum)
   src/pq.ts                 key generation, signing, PQOwner digests
   src/compact/              the compact set in WebAssembly, on Web Workers or worker threads
@@ -371,7 +382,7 @@ docs/architecture.md        design, threat model, limitations
 ## Roadmap
 
 - [x] Hybrid root, capped pockets, one-key brakes, escape hatch and one-transaction setup on an unmodified Safe
-- [x] The compact SLH-DSA-SHA2-128-24 verifier (~143k gas), the Rust signer and the SDK's WebAssembly signer
+- [x] The compact SLH-DSA-SHA2-128-24 verifier (~92k gas), the Rust signer and the SDK's WebAssembly signer
 - [x] Keeper, PQGuard for multisigs, a root key held by a passkey, a backup post-quantum key, the x402 pocket guard
 - [ ] Track SP 800-230 to its final version
 - [ ] Policies for agents that act on vault positions (Smart Sessions or Zodiac Roles, plus value-at-risk limits)

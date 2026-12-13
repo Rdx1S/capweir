@@ -1459,4 +1459,38 @@ mod tests {
         assert!(sign(&TOY_D1, &keys, b"x", None, None).is_err());
         assert!(TreeCache::build(&TOY_D1, &keys).is_err());
     }
+
+    /// A known-answer vector from another project's implementations of SLH-DSA-SHA2-128-24. The fixture names its
+    /// source, license and provenance. Keygen and deterministic signing must reproduce it byte for byte.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "a full SLH-DSA-SHA2-128-24 key: run with --release"
+    )]
+    fn sha2_128_24_reproduces_a_third_party_vector() {
+        let json =
+            include_str!("../../../contracts/test/fixtures/slh-dsa-sha2-128-24-third-party.json");
+        let field = |name: &str| -> Vec<u8> {
+            let key = format!("\"{name}\": \"0x");
+            let start = json.find(&key).expect(name) + key.len();
+            let end = start + json[start..].find('"').expect(name);
+            (start..end)
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&json[i..i + 2], 16).expect(name))
+                .collect()
+        };
+        let seed: [u8; 3 * N] = field("seed").try_into().unwrap();
+        let opt_rand: Node = field("optRand").try_into().unwrap();
+        let keys = keygen(&SHA2_128_24, &seed);
+        assert_eq!(keys.public_key().to_vec(), field("publicKey"));
+        let sig = sign(
+            &SHA2_128_24,
+            &keys,
+            &field("message"),
+            Some(&opt_rand),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sig, field("signature"));
+    }
 }

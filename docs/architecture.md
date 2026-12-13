@@ -231,5 +231,6 @@ alerts, so its `/health` endpoint should be watched from elsewhere.
   PQOwner through the Safe. NIST does not approve these sets for general-purpose use and requires users to make
   sure a key never exceeds 2^24 signatures. That cannot be enforced on chain, because ERC-1271 checks are `view`
   calls and a signature can exist without ever being submitted: the signer's operator must count. The compact
-  vectors come from our own signer; third-party vectors do not exist yet.
+  vectors come from our own signer, plus one from another project, SPHINCS-, which the verifier accepts and our
+  signer reproduces byte for byte.
 - **Not audited.**

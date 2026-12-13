@@ -7,7 +7,9 @@ import {HashFailures} from "./utils/HashFailures.sol";
 
 /// @notice Known-answer tests for the SP 800-230 (draft) parameter set. noble-post-quantum supports only w = 16, so the
 ///         vectors come from tools/slh-dsa, which sdk/scripts/gen-fixtures-128-24.ts first checks byte for byte
-///         against noble on SLH-DSA-SHA2-128s.
+///         against noble on SLH-DSA-SHA2-128s. One more vector comes from another project's implementations
+///         (test/fixtures/slh-dsa-sha2-128-24-third-party.json names its source, license and provenance), and
+///         tools/slh-dsa reproduces it byte for byte.
 contract SlhDsaSha2_128_24VerifierTest is HashFailures {
     uint256 internal constant VECTORS = 4;
     uint256 internal constant SIG_BYTES = 3856;
@@ -37,6 +39,17 @@ contract SlhDsaSha2_128_24VerifierTest is HashFailures {
             assertEq(sig.length, SIG_BYTES);
             assertTrue(verifier.verify(pk, message, sig), string.concat("vector ", vm.toString(i)));
         }
+    }
+
+    function test_acceptsAThirdPartyVector() public view {
+        string memory vector = vm.readFile("test/fixtures/slh-dsa-sha2-128-24-third-party.json");
+        bytes memory pk = vm.parseJsonBytes(vector, ".publicKey");
+        bytes32 message = vm.parseJsonBytes32(vector, ".message");
+        bytes memory sig = vm.parseJsonBytes(vector, ".signature");
+        assertEq(sig.length, SIG_BYTES);
+        assertTrue(verifier.verify(pk, message, sig));
+        sig[SIG_BYTES - 1] ^= 0x01;
+        assertFalse(verifier.verify(pk, message, sig));
     }
 
     function test_rejectsWrongMessage() public view {

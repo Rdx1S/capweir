@@ -271,14 +271,15 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 
 ## How it is tested
 
-- **152 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
+- **153 Foundry tests**, on Safe v1.4.1 and on v1.5.0, with no contract change between them: unit and fuzz tests,
   and real Safe transactions signed with an ECDSA key and SLH-DSA keys.
 - **100% of the contracts' lines, statements, branches and functions** run under `forge coverage`.
 - **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
   was reviewed as equivalent.
-- **Known-answer vectors** from an independent FIPS 205 implementation,
-  [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum), and a bit flipped anywhere in a signature
-  must make it invalid.
+- **Known-answer vectors** from independent implementations:
+  [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum) for FIPS 205, and
+  [SPHINCS-](https://github.com/nconsigny/SPHINCS-) for the compact set. A bit flipped anywhere in a signature must
+  make it invalid.
 - **The SDK** (67 tests), **the keeper** (33, against the real contracts on anvil), **the demo's x402 guard** (9) and
   **the packed SDK** under six bundlers and in Chrome, Firefox and WebKit (20).
 
@@ -291,8 +292,12 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 - noble supports only w = 16, so the compact set's vectors come from `tools/slh-dsa`. Both parameter sets run the
   same Rust code, and on SLH-DSA-SHA2-128s it matches noble byte for byte: same keys, identical deterministic
   signatures, and each side accepts the other's randomized signatures. The Rust signer and the Solidity verifier
-  are separate implementations, but written by the same team. No third-party SP 800-230 vectors exist yet; NIST's
-  ACVP vectors or a second implementation are the check to add when they appear.
+  are separate implementations, but written by the same team.
+- The compact set is also checked against implementations from outside this repository: the known-answer vector of
+  [SPHINCS-](https://github.com/nconsigny/SPHINCS-) (MIT), which its own signers and verifier agree on. The verifier
+  accepts it, and `tools/slh-dsa` reproduces its key and its signature byte for byte from the same seed
+  (`contracts/test/fixtures/slh-dsa-sha2-128-24-third-party.json`). NIST's ACVP vectors are the check to add if
+  they come to cover the draft sets.
 - The Rust signer verifies every signature before releasing it, and its tree cache yields byte-identical
   signatures (Rust tests, the fixture script, and the compact Safe test, which signs through the cache).
   Verification cannot see a fault inside a FORS tree, so `--redundant` (`redundant: true` in the SDK) builds those

@@ -277,7 +277,7 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
 - **Mutation testing with two tools.** Every change they make to the contracts that compiles either fails a test or
   was reviewed as equivalent.
 - **Known-answer vectors** from independent implementations:
-  [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum) for FIPS 205, and
+  [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum) for FIPS 205, and one from
   [SPHINCS-](https://github.com/nconsigny/SPHINCS-) for the compact set. A bit flipped anywhere in a signature must
   make it invalid.
 - **The SDK** (67 tests), **the keeper** (33, against the real contracts on anvil), **the demo's x402 guard** (9) and
@@ -293,10 +293,10 @@ sign more than 2^24 messages, signing is heavier, and NIST does not approve the 
   same Rust code, and on SLH-DSA-SHA2-128s it matches noble byte for byte: same keys, identical deterministic
   signatures, and each side accepts the other's randomized signatures. The Rust signer and the Solidity verifier
   are separate implementations, but written by the same team.
-- The compact set is also checked against implementations from outside this repository: the known-answer vector of
-  [SPHINCS-](https://github.com/nconsigny/SPHINCS-) (MIT), which its own signers and verifier agree on. The verifier
-  accepts it, and `tools/slh-dsa` reproduces its key and its signature byte for byte from the same seed
-  (`contracts/test/fixtures/slh-dsa-sha2-128-24-third-party.json`). NIST's ACVP vectors are the check to add if
+- The compact set is also checked against a vector [SPHINCS-](https://github.com/nconsigny/SPHINCS-) published: one
+  of its known-answer vectors, made by its Vulkan signer, which it reports bit-exact with its C reference, and
+  accepted by its verifier. Our verifier accepts it, and `tools/slh-dsa` reproduces its key and its signature byte
+  for byte from the same seed (`contracts/test/fixtures/slh-dsa-sha2-128-24-third-party.json`). NIST's ACVP vectors are the check to add if
   they come to cover the draft sets.
 - The Rust signer verifies every signature before releasing it, and its tree cache yields byte-identical
   signatures (Rust tests, the fixture script, and the compact Safe test, which signs through the cache).

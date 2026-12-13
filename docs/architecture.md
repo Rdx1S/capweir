@@ -23,9 +23,10 @@ assumption available. Public keys are 32 bytes in both sets.
 | Verification | ~777k gas on average (721k–853k) | ~143k gas on average (139k–148k) |
 | Signing | ~1 s in JavaScript (noble), any FIPS 205 implementation or HSM | ~4 s once per key; ~0.9 s per signature with the key's 16 KiB tree cache, ~5 s without (Rust, 10 cores) |
 
-A PQOwner reaches its verifier through the `IPQVerifier` interface and holds a 32-byte public key, so a scheme such
-as leanSPHINCS or the final SP 800-230 sets can be added as a new verifier and a new PQOwner, which a Safe
-transaction swaps in, without touching account logic.
+A PQOwner reaches its verifier through the `IPQVerifier` interface and holds a 32-byte public key, so the final
+SP 800-230 sets can be added as a new verifier and a new PQOwner, which a Safe transaction swaps in, without
+touching account logic. leanSPHINCS signs 36-byte messages with 36-byte keys, so it would need an adapter and an
+owner contract that holds such a key.
 
 ### PQOwner
 

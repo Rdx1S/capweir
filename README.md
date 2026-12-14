@@ -111,24 +111,27 @@ The design, the threat model and the known limitations are in [docs/architecture
 
 ## Live on Base Sepolia
 
-The same demo ran on Base Sepolia itself on 6 December 2026, with the [x402.org](https://x402.org) facilitator
+The same demo ran on Base Sepolia itself on 14 December 2026, with the [x402.org](https://x402.org) facilitator
 settling the payments. Every step is a transaction on BaseScan:
 
 | Step | What happened on-chain | BaseScan |
 |---|---|---|
-| **Vault** | A Safe owned by an ECDSA key and a PQOwner (SLH-DSA-SHA2-128s), threshold 2, funded with $0.50 of test USDC. | [vault](https://sepolia.basescan.org/address/0x6D57B1B79d7c7e1f1933be6f6c6b7d7407769E12) · [funding](https://sepolia.basescan.org/tx/0xe2bee39798ad544e05cfd546ef3db8be6efa0873df1bc03370bd01af6c92f999) |
-| **Pocket** | Both keys give the agent at most $0.03 per 60 s window. The 7,856-byte SLH-DSA signature is checked on-chain: 1.15M gas with v0.1.0's verifier, calldata included. | [grant](https://sepolia.basescan.org/tx/0xfe14314fbe38de000f0c0703c18d16a5f08aa962a7ea107a469a56a3901ae9bb) · [agent pocket](https://sepolia.basescan.org/address/0x507cE3E5263730E3F24135188E52e115CE246b68) |
-| **Window 1** | The keeper tops the pocket up, and the agent buys market data over x402, $0.01 a call, until the budget runs out. | [refill](https://sepolia.basescan.org/tx/0x3f74a474a0486f4f4374ad81419449d0709f5126551af3780b014f7d907efcea) · payments [1](https://sepolia.basescan.org/tx/0xa08e818df5e2ff4720d32c3a88b3e87601d729aca846f658ce740de25126cd92) [2](https://sepolia.basescan.org/tx/0x3e64dfa41ca4d74ed93e113384a1bb2f8773bb766a30a936188eacf8afa0e9ac) [3](https://sepolia.basescan.org/tx/0x05292395f71530ce6eab271db367420b6c5a5ce987e1e31c27385d6dc66feb1d) |
-| **Window 2** | The budget resets, and the agent pays through the SDK's pocket guard. | [refill](https://sepolia.basescan.org/tx/0xb07d9ab2081a81add4b186297c4a818fe6a4f39b89d047efd21b8a6816829a4f) · [payment](https://sepolia.basescan.org/tx/0xd5faa7b2f6e4953036978163a839ef695389696651f18f75a054f59ace6aee07) |
-| **Brake** | The owner freezes every pocket with the post-quantum key alone, and the keeper relays the signed message: 952k gas, with v0.1.0's verifier too. | [freeze](https://sepolia.basescan.org/tx/0xe25c2be84d6ff3c6ac732886dbe62ba775dff158d9059551f8d8a3f0c1ededa8) |
-| **Frozen** | The agent spends the $0.02 left in its pocket and nothing more. A refill reverts with `Frozen()`. | payments [1](https://sepolia.basescan.org/tx/0x286e1afb6985371d667194660a44149de87dec1f901f30c614382b1b5c00b60e) [2](https://sepolia.basescan.org/tx/0xffc475db8c4766e8914f6341c2c075af63d2856e4aa7ee6edd25e36683fa3ab2) |
+| **Vault** | A Safe owned by an ECDSA key and a PQOwner (SLH-DSA-SHA2-128s), threshold 2, funded with $0.50 of test USDC. | [vault](https://sepolia.basescan.org/address/0x76CcbAD9F28eB3f21262545584e880f525ecEE8b) · [funding](https://sepolia.basescan.org/tx/0x4066425fe20ba88157b89e52887449c4350d3ac2e769b04750f5c21e8ab83c11) |
+| **Pocket** | Both keys give the agent at most $0.03 per 60 s window. The 7,856-byte SLH-DSA signature is checked on-chain: 953k gas, calldata included. | [grant](https://sepolia.basescan.org/tx/0x2ac17b60583efb0ba4c844fbe8871dab4c506435b73b425ae724568a22f663f7) · [agent pocket](https://sepolia.basescan.org/address/0x507cE3E5263730E3F24135188E52e115CE246b68) |
+| **Window 1** | The keeper tops the pocket up, and the agent buys market data over x402, $0.01 a call, until the budget runs out. | [refill](https://sepolia.basescan.org/tx/0x7b9d7cefa0994698844308fd1efa639ffa9fce4d6ae70b7e2003ea71ae84ad8d) · payments [1](https://sepolia.basescan.org/tx/0x7117b75b79ddcd31a976fb8c15e4688397059ebe82b958c3aac6eca06fbd2663) [2](https://sepolia.basescan.org/tx/0x170799d2fefe83be749feef0a7bb70a9b40d80fffa30055340912bf8be028e08) [3](https://sepolia.basescan.org/tx/0x095dbecf8e0bfe5284c0f1cc6068aadf0395c5971302f78190077098abda8112) |
+| **Window 2** | The budget resets, and the agent pays through the SDK's pocket guard. | [refill](https://sepolia.basescan.org/tx/0x848f274f43cb6999ec9a1c5c6c134f12573ab26f2ef549c80f919f3691ef048b) · [payment](https://sepolia.basescan.org/tx/0xf18473d924385e164f12d8176d71b30cb967c1b941443424c8b12aec51975371) |
+| **Brake** | The owner freezes every pocket with the post-quantum key alone, and the keeper relays the signed message: 749k gas. | [freeze](https://sepolia.basescan.org/tx/0x0d74bfed4dafe0c07ec12e52a1d359ef4649cc78bc2a952b547912bcce5f7b5d) |
+| **Frozen** | The agent spends the $0.02 left in its pocket and nothing more. A refill reverts with `Frozen()`. | payments [1](https://sepolia.basescan.org/tx/0x1937ad1f65b650a5282ec2c65251eb58511d0aa509d50750420ba33da38cec25) [2](https://sepolia.basescan.org/tx/0xf524ad9cc9149761e56dfe04d178e6adbec43f39107cbb8fda2207473d63c437) |
 
 The agent paid $0.06 in all. The vault keeps the other $0.44, frozen until both keys agree. Contracts:
-[PQOwner](https://sepolia.basescan.org/address/0xD89610Ec30e9453552ef7C45233DB00c154eEFf6) ·
-[SLH-DSA verifier](https://sepolia.basescan.org/address/0xD34E098caB8AB59068E9A8c2f96674fe8BfC8624) ·
-[PocketModule](https://sepolia.basescan.org/address/0x65E0dF3E04F3343Ca4077017059C40548de0fD2c) ·
-[EscapeHatchModule](https://sepolia.basescan.org/address/0x96e52eC7702C7743595803cd6c104aD2F91fde37) ·
-[VaultSetup](https://sepolia.basescan.org/address/0x577117f108D0D8a9140b1b9dDd64F8dec06C0234).
+[PQOwner](https://sepolia.basescan.org/address/0x6a61800846D35239A4E28319bC7ce75CD500912B) ·
+[SLH-DSA verifier](https://sepolia.basescan.org/address/0x1525856E38aDCdC47999472752ce3a9e904D1731) ·
+[PocketModule](https://sepolia.basescan.org/address/0xE909e46C883bFe2694C3e522430edCBE4A51ECBd) ·
+[EscapeHatchModule](https://sepolia.basescan.org/address/0x6Ed1f39c4201E17e3f12554E973A43c485053fac) ·
+[VaultSetup](https://sepolia.basescan.org/address/0xE170A248A1db0b0520E218fa1dA9a3c6C64c6025).
+An earlier run, on 6 December with v0.1.0's loop-based verifier, used 1.15M gas for the
+[grant](https://sepolia.basescan.org/tx/0xfe14314fbe38de000f0c0703c18d16a5f08aa962a7ea107a469a56a3901ae9bb) and 952k for the
+[freeze](https://sepolia.basescan.org/tx/0xe25c2be84d6ff3c6ac732886dbe62ba775dff158d9059551f8d8a3f0c1ededa8).
 
 ## Quick start
 

@@ -27,8 +27,8 @@ Or build it from the repository:
 
 ```sh
 git clone https://github.com/Rdx1S/capweir.git && cd capweir/sdk
-npm install && npm pack                      # writes capweir-sdk-0.1.0.tgz
-cd /your/project && npm install /path/to/capweir-sdk-0.1.0.tgz
+npm install && npm pack                      # writes capweir-sdk-0.1.1.tgz
+cd /your/project && npm install /path/to/capweir-sdk-0.1.1.tgz
 ```
 
 It needs Node.js 22.18 or newer, or a browser with WebAssembly SIMD (Chrome 91, Firefox 89, Safari 16.4). Node, Vite,
